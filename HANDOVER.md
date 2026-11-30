@@ -58,6 +58,15 @@ The jobsheet's header is now Job Control. It reads the job and says what to do n
 - The sign-off block is hidden on screen and still prints and exports to PDF.
 - Tests: `npm test -- job-brain`, and in a browser `node test/e2e/job-control.e2e.js` (needs Playwright).
 
+## A unit allocated in Nexy, on the jobsheet (30 Nov 2026)
+
+NEX-1707 sold one 20 kVA and the sheet listed three. The cause was in Nexy: its feed counted two delivery fees as generators (fixed in nexus-crm `src/lib/hire-calendar.ts`, which also now counts an online order's machines, not its days). The board draws what the feed says, so nothing here made the extra slots. What changed on the board, for a job whose unit was allocated on the deal in Nexy and has no board row yet:
+
+- "Generator size allocated" is the Nexy unit's size (`generatorSizeLabel` in `resourcing-status.js`), not the size sold.
+- **Allocate on board** on that row allocates the unit Nexy named, in one tap, for the unit's own dates (`alloc-crm` in `fleet.js`). It used to open the whole fleet picker. Ticking Picked still allocates and picks in one go. Both find the board's asset through `nexyUnitAsset`.
+- The hours line says the unit is on the job from Nexy and how to record on it, instead of "Allocate a generator".
+- Tests: `npm test -- nexy-unit`, and in a browser `node test/e2e/nexy-unit.e2e.js` (needs Playwright).
+
 ## Outstanding / roadmap
 
 - Many won deals lack a hire **start date**, so they land in Missing Info / needs-review. That is a data-entry task for the team in Nexy, not an app bug.
