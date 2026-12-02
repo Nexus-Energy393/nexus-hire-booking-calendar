@@ -2,9 +2,11 @@
  * api/jobsheet.js  (Vercel serverless)
  * Per-booking resourcing bundle + engine-hours + service-records.
  *
- *   GET  /api/jobsheet?dealId=458
- *     -> { allocations, engineHours } for the deal so the jobsheet can render
- *        allocated fleet #, status, hours and runtime.
+ *   GET  /api/jobsheet?dealId=458[&fleet=351,602]
+ *     -> { allocations, engineHours, serviceByFleet } for the deal so the
+ *        jobsheet can render allocated fleet #, status, hours and runtime.
+ *        serviceByFleet holds the service state of each fleet number asked
+ *        for (units Nexy names that have no board row yet).
  *
  *   POST /api/jobsheet?action=engine-hours   (admin)
  *     body { asset_id, pipedrive_deal_id, hours_out, hours_in, recorded_by, notes }
@@ -108,8 +110,22 @@ module.exports = async function handler(req, res) {
           if (asset) { a.asset = asset; a.service = R.serviceStatus(asset); }
         }
       }
+      /* Units booked on the deal in Nexy have no row here until somebody
+         allocates or picks them on the board, so nothing above reads their
+         service. The sheet names them (?fleet=351,602) and gets each one's
+         service state back, so "overdue for service" is on the screen before
+         the pick, not only after it. Unknown fleet numbers are left out. */
+      const serviceByFleet = {};
+      const asked = String((req.query && req.query.fleet) || "").split(",")
+        .map(function (f) { return f.replace(/^#+/, "").trim(); })
+        .filter(function (f, i, all) { return f && all.indexOf(f) === i; })
+        .slice(0, 24);
+      for (const f of asked) {
+        const asset = (await store.getAssetByFleet(f)) || (await store.getAssetByFleet("#" + f));
+        if (asset) serviceByFleet[f] = R.serviceStatus(asset);
+      }
       res.status(200).json({ ok: true, dbConfigured: true, writesEnabled: auth.configured(),
-        dealId: dealId, allocations: allocations, engineHours: engineHours });
+        dealId: dealId, allocations: allocations, engineHours: engineHours, serviceByFleet: serviceByFleet });
       return;
     }
 

@@ -3764,3 +3764,42 @@ body.js-exporting .jc-holder { display: none !important; }
 }
 .jc-fix-quiet { min-height: 28px; padding: 3px 10px; font-size: 12px; margin-left: 4px; }
 @media (max-width: 720px) { .jc-fix-quiet { min-height: 40px; } }
+
+/* ==========================================================================
+   A line deleted from a job, and a service warning that asks for nothing
+   (3 Dec 2026). Delete sits last on a line with nothing allocated to it; a
+   second tap confirms. What was deleted is listed under the table with who,
+   when and Put back. Neither is printed: the printed sheet lists what goes.
+   ========================================================================== */
+.fleet-btn.js-line-del { background: transparent; color: var(--danger, #c62828); border-color: color-mix(in srgb, var(--danger, #c62828) 45%, transparent); }
+.fleet-btn.js-line-del:hover { background: var(--danger-bg, #fdecea); }
+.fleet-btn.js-line-del.confirm { background: var(--danger, #c62828); color: #fff; border-color: var(--danger, #c62828); }
+.fleet-btn.js-line-del:disabled, .fleet-btn.js-line-back:disabled { opacity: .65; cursor: default; }
+
+.rs-line-msg { margin: 8px 0 0; padding: 8px 12px; border-radius: 8px; font-size: 13px; font-weight: 600; }
+.rs-line-msg.err { background: var(--danger-bg, #fcecec); color: var(--danger, #c62828); border: 1px solid color-mix(in srgb, var(--danger, #c62828) 45%, transparent); }
+
+.rs-removed { margin: 10px 0 2px; padding: 8px 12px; border: 1px dashed var(--border-strong, #d4d7dd); border-radius: 10px; }
+.rs-removed-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0; }
+.rs-removed-row + .rs-removed-row { border-top: 1px solid var(--border, #e4e6eb); }
+.rs-removed-tx { min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 13px; color: var(--muted); }
+.rs-removed-tag { font-size: 10.5px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.rs-removed-what { color: var(--text); font-weight: 600; text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--muted) 70%, transparent); }
+.rs-removed-by { font-size: 12px; }
+.rs-removed .js-line-back { flex: 0 0 auto; margin-left: 0; color: var(--text); }
+.rs-removed-foot { margin-top: 4px; font-size: 11.5px; color: var(--muted); }
+
+/* "Warning only. It can still be picked and sent." after the service line. */
+.rs-alert .rs-alert-sub { font-weight: 500; }
+.alloc-opt .fleet-pill { margin-left: 6px; vertical-align: middle; }
+
+@media (max-width: 640px) {
+  /* Thumb-sized on a phone, and the delete is its own full-width row so it is
+     not pressed by a thumb reaching for Allocate. */
+  .js-equip .js-actions-col .fleet-btn { min-height: 44px; }
+  .js-equip .js-actions-col .js-line-del { flex: 1 1 100%; margin-left: 0; }
+  .rs-removed-row { align-items: flex-start; }
+  .rs-removed .js-line-back { min-height: 44px; padding: 8px 14px; font-size: 13px; }
+}
+@media print { .rs-removed, .rs-line-msg { display: none !important; } }
+body.js-exporting .rs-removed, body.js-exporting .rs-line-msg { display: none !important; }

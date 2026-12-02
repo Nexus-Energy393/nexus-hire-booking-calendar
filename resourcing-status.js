@@ -291,8 +291,15 @@
         }));
       }
     }
-    for (var i = 0; i < gens.length; i++) {
-      var k = allocatedKva(gens[i]);
+    /* A unit allocated in Nexy is going on the truck too. Only the mixed-size
+       path above folded those in, so NEX-1707 (30 Nov 2026: a 20 kVA sale
+       with #351, a 35, allocated on the deal in Nexy) read "Generator size
+       allocated 20 kVA" directly above a row naming the 35 kVA unit. Board
+       rows still lead: mergeCrmUnits only adds a Nexy unit the board has no
+       row for. */
+    var going = mergeCrmUnits(gens, booking);
+    for (var i = 0; i < going.length; i++) {
+      var k = allocatedKva(going[i]);
       if (k != null) return fmtKva(k);
     }
     return fmtKva(requiredKva(booking));
@@ -745,6 +752,206 @@
       if (a.allocation_id && !out[a.allocation_id]) out[a.allocation_id] = { start: lo, end: hi };
     });
     return out;
+  }
+
+  /* ---- A line taken off a job ----------------------------------------------
+
+     Justin, 3 Dec 2026: "Enable a line item to be deleted, ie: Generator
+     20 kVA #2, Tue 1 Dec to Mon 7 Dec, 7 days".
+
+     The lines on a jobsheet come from the deal: one generator line per unit
+     the quote sold, and the cable set the deal asks for. Until now a line
+     nobody was sending could not be taken off the sheet, so it sat there
+     reading "Needed now", kept the job at "Part allocated" on the calendar
+     and had Job Control asking for a machine that was never going.
+
+     Deleting a line is a note on the board that this job does not need it.
+     It is recorded the same way an accepted warning is (the acknowledgements
+     table: who, when, what they saw), it changes nothing on the deal or its
+     quote in Nexy, and it can be put back. Three rules keep it safe:
+
+       1. The record names the exact fact: the size and dates the line was
+          sold for, and how many such lines the quote had ("one of three
+          20 kVA"). If the quote changes (a fourth unit, a different size,
+          other dates) the record no longer matches and every line the deal
+          now sells comes back by itself. A deletion can never hide something
+          that was sold after it was made.
+       2. A job always keeps one generator line.
+       3. Units already on the job are never hidden: the sheet draws a line
+          for every unit allocated, whatever was deleted (see seatUnits).
+
+     applyRemovedLines works on the booking itself, so everything that reads a
+     booking (the calendar row, the lanes, the jobsheet, Job Control, the
+     server's date sync, Claude's review) sees the same lines. What the deal
+     sold is kept beside it (soldGeneratorQty, soldGeneratorUnits,
+     soldCableSet, soldGeneratorSize) and every call starts again from that,
+     so applying twice, or applying after a line is put back, is always
+     right. */
+  var REMOVED_PREFIX = "line-removed:";
+
+  function isRemovedLineKey(key) { return String(key || "").indexOf(REMOVED_PREFIX) === 0; }
+
+  /* What the deal sold, as it arrived: untouched by any deletion. */
+  function soldOf(booking) {
+    booking = booking || {};
+    var stashed = Object.prototype.hasOwnProperty.call(booking, "soldGeneratorQty");
+    return {
+      qty: stashed ? booking.soldGeneratorQty : booking.generatorQty,
+      units: (stashed ? booking.soldGeneratorUnits : booking.generatorUnits) || [],
+      cableSet: (stashed ? booking.soldCableSet : booking.cableSet) || "",
+      size: stashed ? booking.soldGeneratorSize : booking.generatorSize,
+      lines: booking.generatorLines || []
+    };
+  }
+
+  /* One entry per generator line the deal sold, in quote order: the size and
+     the dates each was sold for. The same count and sizes seatUnits draws for
+     a job with nothing allocated. */
+  function soldSlots(booking) {
+    var sold = soldOf(booking);
+    var lead = requiredKva({ generatorSize: sold.size, generatorLines: sold.lines });
+    var count = Math.max(1, Number(sold.qty) || 1, sold.units.length);
+    var out = [];
+    for (var i = 0; i < count; i++) {
+      var u = sold.units[i] || null;
+      var k = u ? kvaNumber(u.kva) : null;
+      out.push({ index: i, kva: k != null ? k : lead, start: u ? dayOf(u.start) : null, end: u ? dayOf(u.end) : null, real: !!u });
+    }
+    return out;
+  }
+
+  /* The lines that are the same thing sold more than once share a group. */
+  function slotGroup(slot) {
+    return (slot.kva == null ? "x" : String(slot.kva)) + ":" + (slot.start || "-") + ":" + (slot.end || "-");
+  }
+
+  function cableKey(label) {
+    return REMOVED_PREFIX + "cable:" + String(label || "").toLowerCase().replace(/\s+/g, " ").trim();
+  }
+
+  /* The deletions on record for this job, by key. Rows as the API sends them
+     (warning_key, warning_text, acknowledged_by, acknowledged_at), or keys. */
+  function removedIndex(acks) {
+    var map = {};
+    var all = ackIndex(acks);
+    Object.keys(all).forEach(function (k) { if (isRemovedLineKey(k)) map[k] = all[k] || {}; });
+    return map;
+  }
+
+  /* Which sold lines are deleted, and the record behind each:
+       { slots: [soldSlot + { removedKey }], cable: { key, label } | null }
+     Only records that still match what the deal sells count (rule 1). */
+  function removedPlan(booking, acks) {
+    var slots = soldSlots(booking);
+    var on = removedIndex(acks);
+    var groups = {}, order = [];
+    slots.forEach(function (sl) {
+      var g = slotGroup(sl);
+      if (!groups[g]) { groups[g] = []; order.push(g); }
+      groups[g].push(sl);
+    });
+    var gone = [];
+    order.forEach(function (g) {
+      var list = groups[g];
+      var pre = REMOVED_PREFIX + "gen:" + g + ":of" + list.length + ":";
+      var hits = Object.keys(on).filter(function (k) {
+        return k.indexOf(pre) === 0 && /^\d+$/.test(k.slice(pre.length));
+      }).sort(function (a, b) { return Number(a.slice(pre.length)) - Number(b.slice(pre.length)); });
+      /* The last of the group goes first, so "#3" leaves before "#2". */
+      for (var i = 0; i < hits.length && i < list.length; i++) {
+        var sl = list[list.length - 1 - i];
+        gone.push(Object.assign({}, sl, { removedKey: hits[i], record: on[hits[i]] }));
+      }
+    });
+    /* Rule 2: one generator line always stays. The first line sold is the one
+       that does. */
+    gone.sort(function (a, b) { return a.index - b.index; });
+    while (gone.length && gone.length >= slots.length) gone.shift();
+    var sold = soldOf(booking);
+    var cable = null;
+    if (sold.cableSet && on[cableKey(sold.cableSet)]) {
+      cable = { key: cableKey(sold.cableSet), label: sold.cableSet, record: on[cableKey(sold.cableSet)] };
+    }
+    return { slots: gone, cable: cable, sold: slots };
+  }
+
+  function removedSlotLabel(sl) {
+    return "Generator " + (fmtKva(sl.kva) || "(size TBC)");
+  }
+
+  /* Set the booking to what the deal sold, less the lines deleted on the
+     board. Changes the booking in place and returns it. Safe to call as often
+     as you like, with or without deletions. */
+  function applyRemovedLines(booking, acks) {
+    if (!booking || booking.isGroup || booking.kind === "event") return booking;
+    if (!Object.prototype.hasOwnProperty.call(booking, "soldGeneratorQty")) {
+      booking.soldGeneratorQty = booking.generatorQty;
+      booking.soldGeneratorUnits = booking.generatorUnits || [];
+      booking.soldCableSet = booking.cableSet || "";
+      booking.soldGeneratorSize = booking.generatorSize;
+    }
+    var sold = soldOf(booking);
+    var plan = removedPlan(booking, acks);
+    var lines = [];
+    /* Start from what was sold, every time. */
+    booking.generatorQty = sold.qty;
+    booking.generatorUnits = sold.units;
+    booking.cableSet = sold.cableSet;
+    booking.generatorSize = sold.size;
+    if (plan.slots.length) {
+      var goneAt = {};
+      plan.slots.forEach(function (sl) {
+        goneAt[sl.index] = true;
+        var rec = sl.record || {};
+        lines.push({ key: sl.removedKey, kind: "generator", label: removedSlotLabel(sl), kva: sl.kva, start: sl.start, end: sl.end,
+                     text: rec.warning_text || null, by: rec.acknowledged_by || null, at: rec.acknowledged_at || null, dealId: rec.deal_id || null });
+      });
+      var keep = sold.units.filter(function (_, i) { return !goneAt[i]; });
+      booking.generatorUnits = keep;
+      booking.generatorQty = plan.sold.length - plan.slots.length;
+      /* The size the job leads with is the first line still on it: delete
+         the 60 from a 60 and a 35 and the job is a 35, not "60 kVA" with a
+         35 line under it. */
+      var first = null;
+      for (var i = 0; i < plan.sold.length; i++) { if (!goneAt[i]) { first = plan.sold[i]; break; } }
+      if (first && first.kva != null && first.kva !== requiredKva({ generatorSize: sold.size, generatorLines: sold.lines })) {
+        booking.generatorSize = String(first.kva) + "kVA";
+      }
+    }
+    if (plan.cable) {
+      booking.cableSet = "";
+      var crec = plan.cable.record || {};
+      lines.push({ key: plan.cable.key, kind: "stock", label: plan.cable.label,
+                   text: crec.warning_text || null, by: crec.acknowledged_by || null, at: crec.acknowledged_at || null, dealId: crec.deal_id || null });
+    }
+    booking.removedLines = lines;
+    return booking;
+  }
+
+  /* The record to write when the line at `slotIndex` of the sheet's generator
+     lines is deleted: { key, label, kva, start, end }, or null when it cannot
+     be (the last generator line, or no such line). The index is the sheet's
+     own (after earlier deletions), which is what the Delete button knows. */
+  function removalForSlot(booking, slotIndex, acks) {
+    var plan = removedPlan(booking, acks);
+    var goneAt = {};
+    plan.slots.forEach(function (sl) { goneAt[sl.index] = true; });
+    var left = plan.sold.filter(function (sl) { return !goneAt[sl.index]; });
+    var target = left[Number(slotIndex)];
+    if (!target || left.length < 2) return null;
+    var g = slotGroup(target);
+    var size = plan.sold.filter(function (sl) { return slotGroup(sl) === g; }).length;
+    var pre = REMOVED_PREFIX + "gen:" + g + ":of" + size + ":";
+    var on = removedIndex(acks);
+    var n = 1;
+    while (on[pre + n]) n++;
+    return { key: pre + n, kind: "generator", label: removedSlotLabel(target), kva: target.kva, start: target.start, end: target.end };
+  }
+
+  /* The record for deleting the deal's cable set line, or null. */
+  function removalForCable(booking) {
+    var label = soldOf(booking).cableSet;
+    return label ? { key: cableKey(label), kind: "stock", label: label } : null;
   }
 
   /* Build the list of equipment requirements for a booking from the Pipedrive
@@ -1206,7 +1413,9 @@
               isCrossHire: isCrossHire, isGenRow: isGenRow, crossHireLabel: crossHireLabel, crossHireResolved: crossHireResolved,
               crossHiredGear: crossHiredGear, crossHiredGearText: crossHiredGearText,
               fmtUnitDay: fmtUnitDay, unitRangeText: unitRangeText, unitStateText: unitStateText, unitOffsetText: unitOffsetText,
-              dayParts: dayParts, DAY_PARTS: DAY_PARTS, clockText: clockText };
+              dayParts: dayParts, DAY_PARTS: DAY_PARTS, clockText: clockText,
+              applyRemovedLines: applyRemovedLines, removalForSlot: removalForSlot, removalForCable: removalForCable,
+              isRemovedLineKey: isRemovedLineKey, soldSlots: soldSlots, REMOVED_PREFIX: REMOVED_PREFIX };
   if (typeof window !== "undefined") window.NexusResourcing = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })();

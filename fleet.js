@@ -106,9 +106,21 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
   }
   function svcPill(service) {
     if (!service) return "";
-    if (service.state === "overdue") return '<span class="fleet-pill fp-overdue">Service overdue</span>';
+    if (service.state === "overdue") {
+      var over = Math.abs(Number(service.hoursUntilDue) || 0);
+      return '<span class="fleet-pill fp-overdue" title="Overdue for service' + (over ? " by " + esc(over) + " h" : "") + '. A warning only: it can still go out.">Service overdue' + (over ? " " + esc(over) + "h" : "") + "</span>";
+    }
     if (service.state === "due_soon") return '<span class="fleet-pill fp-service_due">Service in ' + esc(service.hoursUntilDue) + "h</span>";
     return "";
+  }
+  /* "#351 is overdue for service by 235 h." The same words the server sends
+     back from an allocation (lib/resourcing.js serviceWarning) and Job Control
+     uses for its check, so one fact reads one way wherever it is said. */
+  function svcWarnText(fleet, service) {
+    if (!service || service.state !== "overdue") return "";
+    var f = String(fleet == null ? "" : fleet).replace(/^#+/, "").trim();
+    var over = Math.abs(Number(service.hoursUntilDue) || 0);
+    return (f ? "#" + f : "This generator") + " is overdue for service" + (over ? " by " + over + " h" : "") + ".";
   }
 
   /* ---------- category tabs ---------- */
@@ -900,7 +912,14 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
     else container.innerHTML = '<div class="js-resourcing"><div class="rs-loading">Loading equipment &amp; allocation&hellip;</div></div>';
     // Returned so callers can act once the panel really exists - reopenJobsheet
     // restores unsaved hour/fuel drafts on it.
-    return apiGetAuthed("/jobsheet?dealId=" + encodeURIComponent(dealId)).then(function (r) {
+    /* Units booked on the deal in Nexy have no board row yet, so their
+       service state is asked for by fleet number: an overdue one is flagged
+       before it is picked, not only after. */
+    var nexyFleets = ((booking && booking.allocatedUnits) || [])
+      .map(function (u) { return String((u && u.fleetNumber) == null ? "" : u.fleetNumber).replace(/^#+/, "").trim(); })
+      .filter(function (f, i, all) { return f && all.indexOf(f) === i; });
+    return apiGetAuthed("/jobsheet?dealId=" + encodeURIComponent(dealId) +
+        (nexyFleets.length ? "&fleet=" + encodeURIComponent(nexyFleets.join(",")) : "")).then(function (r) {
       if (!container.querySelector(".js-resourcing")) return;
       container.innerHTML = '<div class="js-resourcing"></div>';
       var box = container.querySelector(".js-resourcing");
@@ -912,6 +931,15 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
       STATE.writesEnabled = !!r.body.writesEnabled;
       var allocations = r.body.allocations || [];
       var engineHours = r.body.engineHours || [];
+      var serviceByFleet = r.body.serviceByFleet || {};
+      /* A unit's service state: its board row's, else (a unit only Nexy
+         names) the one asked for by fleet number above. */
+      var serviceOf = function (a) {
+        if (!a) return null;
+        if (a.service) return a.service;
+        var f = String((a.asset && a.asset.fleet_number) || a.fleet_number || "").replace(/^#+/, "").trim();
+        return (f && serviceByFleet[f]) || null;
+      };
       STATE.jobsheet = STATE.jobsheet || {};
       STATE.jobsheet[dealId] = { allocations: allocations, engineHours: engineHours };
 
@@ -937,6 +965,19 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
       html += '<table class="js-table js-equip stackable"><thead><tr>' +
               '<th>Item</th><th class="num">Req</th><th>Allocated</th><th>Status</th><th class="chk">Picked</th>' +
               '<th class="js-actions-col">Actions</th></tr></thead><tbody>';
+      /* Delete, on a line nothing is allocated to (Justin, 3 Dec 2026:
+         "Enable a line item to be deleted"). A job keeps one generator line,
+         so the button is only there while there are two or more. The words on
+         the line go with it, so the record says what was on the screen. */
+      var job = bk || booking;
+      var RSL = window.NexusResourcing || {};
+      var genLineCount = (st.requirements || []).filter(function (r) { return r.kind === "generator"; }).length;
+      var canDelete = can && !!window.NexusJobLines && !!RSL.removalForSlot;
+      var delBtn = function (kind, idx, req) {
+        var said = fmtItem(req.label) + (req.period && RSL.unitRangeText ? ", " + RSL.unitRangeText(req.period) : "");
+        return '<button type="button" class="fleet-btn sm danger js-line-del" data-act="line-remove" data-kind="' + kind + '" data-slot="' + idx + '"' +
+          ' data-text="' + esc(said) + '" title="Take this line off the job. The deal and its quote in Nexy are not changed, and it can be put back.">Delete</button>';
+      };
       (st.requirements || []).forEach(function (req, idx) {
         var a = req.alloc;
         var allocatedCell, statusCell, pickedCell, actions = "";
@@ -961,7 +1002,7 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
         }
         if (req.kind === "generator") {
           if (a && a.asset) {
-            var svc = a.service || {};
+            var svc = serviceOf(a) || {};
             allocatedCell = "<strong>#" + esc(a.asset.fleet_number) + "</strong> " + esc(fmtItem(a.asset.asset_name || "")) + " " + svcPill(svc);
             if (a.source === "crm") allocatedCell += ' <span class="alloc-badge crm" title="Booked against this deal in Nexy. Allocate it on the board to pick it.">from Nexy</span>';
           } else if (a && isXh(a)) {
@@ -982,13 +1023,24 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
                  or swapped for one of ours from inside the sheet. */
               ? '<button class="fleet-btn sm" data-act="xhire-edit" data-slot="' + idx + '" data-alloc="' + esc(a.allocation_id) + '">Edit</button>' +
                 '<button class="fleet-btn sm danger" data-act="release" data-alloc="' + esc(a.allocation_id) + '">Remove</button>'
-              : offBtn + '<button class="fleet-btn sm" data-act="alloc-gen" data-slot="' + idx + '"' + (boardRow ? ' data-alloc="' + esc(a.allocation_id) + '"' : "") + ">" + (a ? (boardRow ? "Change" : "Allocate on board") : "Allocate generator") + "</button>" +
+              /* A unit Nexy named is allocated here in one tap (alloc-crm).
+                 The button used to open the whole fleet picker, to choose
+                 again the unit already chosen on the deal. */
+              : offBtn + (a && !boardRow && a.source === "crm"
+                  ? '<button class="fleet-btn sm" data-act="alloc-crm" data-slot="' + idx + '" data-fleet="' + esc(a.fleet_number || (a.asset && a.asset.fleet_number) || "") + '" title="Records this unit on the board, so it can be picked and its engine hours and fuel recorded here">Allocate on board</button>'
+                  : '<button class="fleet-btn sm" data-act="alloc-gen" data-slot="' + idx + '"' + (boardRow ? ' data-alloc="' + esc(a.allocation_id) + '"' : "") + ">" + (a ? (boardRow ? "Change" : "Allocate on board") : "Allocate generator") + "</button>") +
                 (boardRow ? '<button class="fleet-btn sm danger" data-act="release" data-alloc="' + esc(a.allocation_id) + '">Remove</button>' : "") +
-                (a ? "" : '<button class="fleet-btn sm warn" data-act="xhire-gen" data-slot="' + idx + '">Cross-hire</button>');
+                (a ? "" : '<button class="fleet-btn sm warn" data-act="xhire-gen" data-slot="' + idx + '">Cross-hire</button>') +
+                (!a && canDelete && genLineCount > 1 ? delBtn("generator", idx, req) : "");
         } else {
           allocatedCell = a ? esc(a.quantity_allocated || 0) : "&mdash;";
+          /* A stock line with something allocated is taken off with Remove,
+             as before. The deal's own cable line, with nothing against it,
+             had no way off the sheet: it gets Delete. */
           actions = can
-            ? '<button class="fleet-btn sm" data-act="alloc-stock" data-req="' + idx + '">' + (a ? "Change qty" : "Allocate") + "</button>" + (a ? '<button class="fleet-btn sm danger" data-act="release" data-alloc="' + esc(a.allocation_id) + '">Remove</button>' : "")
+            ? '<button class="fleet-btn sm" data-act="alloc-stock" data-req="' + idx + '">' + (a ? "Change qty" : "Allocate") + "</button>" +
+              (a ? '<button class="fleet-btn sm danger" data-act="release" data-alloc="' + esc(a.allocation_id) + '">Remove</button>'
+                 : (canDelete && job.cableSet && req.label === job.cableSet ? delBtn("stock", idx, req) : ""))
             : "";
         }
         statusCell = a
@@ -1029,6 +1081,24 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
       html += "</tbody></table>";
       if (can) html += '<button class="fleet-btn sm ghost js-add-gen" data-act="alloc-gen">+ Add generator</button>';
       if (can) html += '<button class="fleet-btn sm ghost js-add-item" data-act="alloc-stock" data-req="-1">+ Add stock item</button>';
+      html += '<div class="rs-line-msg" role="status" aria-live="polite" hidden></div>';
+
+      /* What has been deleted from this job, who by and when, each with the
+         way back. On screen only: the printed sheet lists what is going. */
+      var goneLines = (job && job.removedLines) || [];
+      if (goneLines.length) {
+        html += '<div class="rs-removed" aria-label="Lines deleted from this job">' + goneLines.map(function (l) {
+          var who = l.by ? "by " + l.by : "";
+          var when = l.at && window.NexusJobLines && window.NexusJobLines.fmtWhen ? window.NexusJobLines.fmtWhen(l.at) : "";
+          var sig = [who, when].filter(Boolean).join(", ");
+          return '<div class="rs-removed-row"><span class="rs-removed-tx"><span class="rs-removed-tag">Deleted</span>' +
+            '<span class="rs-removed-what">' + esc(fmtItem(l.text || l.label)) + "</span>" +
+            (sig ? '<span class="rs-removed-by">' + esc(sig) + "</span>" : "") + "</span>" +
+            (can && window.NexusJobLines ? '<button type="button" class="fleet-btn xs ghost js-line-back" data-act="line-restore" data-key="' + esc(l.key) + '">Put back</button>' : "") +
+            "</div>";
+        }).join("") +
+          '<div class="rs-removed-foot">Taken off this jobsheet only. The deal and its quote in Nexy are unchanged.</div></div>';
+      }
 
       /* alerts */
       var genAlloc = st.genAlloc;
@@ -1042,10 +1112,29 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
         html += '<div class="rs-alert warn">Cross-hire required: say who is supplying it. Tap <strong>Edit</strong> on the row.</div>';
       html += crossHireSummary(liveX.filter(function (a) { return isXh(a) && RSX.crossHireResolved(a); }), st);
       html += crossHiredGearBlock(bk || booking);
-      if (genAlloc && genAlloc.service) {
-        if (genAlloc.service.state === "overdue") html += '<div class="rs-alert crit">Generator service OVERDUE &mdash; an override note is required before dispatch.</div>';
-        else if (genAlloc.service.state === "due_soon") html += '<div class="rs-alert warn">Generator service due soon (' + esc(genAlloc.service.hoursUntilDue) + ' hrs remaining).</div>';
-      }
+      /* Service: said, never asked for. Justin, 3 Dec 2026: "if a generator
+         is to be picked and it is overdue for a service, create a warning
+         only, no notes required." This was a red line demanding an override
+         note, for the first unit only. Now every unit on the job that is
+         overdue or due soon gets one amber line, and nothing waits on it:
+         allocate, pick and mark ready all go ahead. */
+      var svcSaid = {};
+      (st.requirements || []).forEach(function (req) {
+        var a = req.alloc;
+        if (req.kind !== "generator" || !a || isXh(a)) return;
+        if (window.NexusResourcing && window.NexusResourcing.isReturned && window.NexusResourcing.isReturned(a)) return;
+        var svc = serviceOf(a);
+        var fleet = String((a.asset && a.asset.fleet_number) || a.fleet_number || "").replace(/^#+/, "").trim();
+        if (!svc || svcSaid[fleet || a.allocation_id]) return;
+        svcSaid[fleet || a.allocation_id] = true;
+        if (svc.state === "overdue") {
+          html += '<div class="rs-alert warn js-svc-warn" data-fleet="' + esc(fleet) + '">' + esc(svcWarnText(fleet, svc)) +
+            ' <span class="rs-alert-sub">Warning only. It can still be picked and sent.</span></div>';
+        } else if (svc.state === "due_soon") {
+          html += '<div class="rs-alert warn js-svc-soon" data-fleet="' + esc(fleet) + '">' + esc(fleet ? "#" + fleet : "This generator") +
+            " is due for service in " + esc(svc.hoursUntilDue) + " h.</div>";
+        }
+      });
 
       /* engine hours & fuel — PER GENERATOR (aligned table; each unit records its own) */
       // Live rows only: a released unit is off the job and must not get an
@@ -1101,7 +1190,21 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
         if (anyRefuel) html += '<div class="rs-alert warn">⛽ Ongoing onsite refuelling required — schedule refuelling visits for this hire.</div>';
         if (anyAuto) html += '<div class="rs-auto-note">Auto On-Hire put the units marked <span class="alloc-badge auto">Auto</span> on hire on the start day: hours out from each unit\'s last return, fuel out at 100%. Type over them and save if the meter says otherwise.</div>';
       } else {
-        html += '<div class="rs-note">Allocate a generator to record engine hours &amp; fuel.</div>';
+        /* Nothing on the board to record against. When the job's unit was
+           allocated in Nexy, say that, and how to record on it: "Allocate a
+           generator" under a row that reads Allocated was the board
+           contradicting itself (Justin, 30 Nov 2026: "I have allocated the
+           #351"). */
+        var nexyOnly = (st.requirements || []).filter(function (r) { return r.kind === "generator" && r.alloc && r.alloc.source === "crm" && !r.alloc.allocation_id; })
+          .map(function (r) { return "#" + String(r.alloc.fleet_number || (r.alloc.asset && r.alloc.asset.fleet_number) || "").replace(/^#+/, ""); });
+        if (nexyOnly.length) {
+          var who = nexyOnly.length === 1 ? nexyOnly[0] + " is" : nexyOnly.slice(0, -1).join(", ") + " and " + nexyOnly[nexyOnly.length - 1] + " are";
+          html += '<div class="rs-note rs-note-nexy">' + esc(who) + " on this job from Nexy. " +
+            (can ? "Tap <strong>Allocate on board</strong>, or tick Picked, to record engine hours &amp; fuel here."
+                 : "Engine hours &amp; fuel are recorded here once " + (nexyOnly.length === 1 ? "it is" : "they are") + " allocated on the board.") + "</div>";
+        } else {
+          html += '<div class="rs-note">Allocate a generator to record engine hours &amp; fuel.</div>';
+        }
       }
 
       box.innerHTML = html;
@@ -1110,6 +1213,21 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
       var box = container.querySelector(".js-resourcing");
       if (box) box.innerHTML = '<div class="rs-note">Couldn’t load resourcing: ' + esc(e.message) + "</div>";
     });
+  }
+
+  /* The line under the equipment table that says a delete or a put back did
+     not happen, and why. Empty text clears it. */
+  function lineMsg(box, text, kind) {
+    var el = box && box.querySelector(".rs-line-msg");
+    if (!el) return;
+    el.hidden = !text;
+    el.textContent = text || "";
+    el.className = "rs-line-msg" + (kind ? " " + kind : "");
+  }
+
+  /* Every other Delete and Put back on the sheet that is not already waiting. */
+  function lineButtons(box, except) {
+    return [].slice.call(box.querySelectorAll(".js-line-del, .js-line-back")).filter(function (b) { return b !== except && !b.disabled; });
   }
 
   function wireResourcing(box, booking, genAlloc, st) {
@@ -1131,6 +1249,59 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
         if (xa) openCrossHireSheet(booking, st, t.getAttribute("data-slot"), xa);
       }
       else if (act === "alloc-stock") openAllocateStockModal(booking, Number(t.getAttribute("data-req")), st);
+      else if (act === "line-remove") {
+        if (!ensureToken()) return;
+        /* A second tap is the confirmation. window.confirm cannot be relied
+           on inside the CRM frame, and a dialog is a lot to ask of a thumb. */
+        if (!t.classList.contains("confirm")) {
+          t.classList.add("confirm");
+          t.textContent = "Tap again to delete";
+          setTimeout(function () {
+            if (t.disabled || !t.classList.contains("confirm")) return;
+            t.classList.remove("confirm");
+            t.textContent = "Delete";
+          }, 5000);
+          return;
+        }
+        if (t.disabled) return;                 /* a double tap is one delete */
+        /* One at a time: the other Delete and Put back buttons wait until
+           this one has saved and the sheet has been redrawn. */
+        var others = lineButtons(box, t);
+        others.forEach(function (b) { b.disabled = true; });
+        t.disabled = true;
+        t.textContent = "Deleting\u2026";
+        lineMsg(box, "");
+        window.NexusJobLines.remove(booking, { kind: t.getAttribute("data-kind"), slot: Number(t.getAttribute("data-slot")), text: t.getAttribute("data-text") }, function (r) {
+          if (!r || !r.ok) {
+            others.forEach(function (b) { b.disabled = false; });
+            t.disabled = false;
+            t.classList.remove("confirm");
+            t.textContent = "Delete";
+            lineMsg(box, "Not deleted. " + ((r && r.error) || "Try again."), "err");
+            return;
+          }
+          reopenJobsheet(booking);              /* the line goes, and its record appears with Put back */
+        });
+      }
+      else if (act === "line-restore") {
+        if (!ensureToken()) return;
+        if (t.disabled) return;
+        var rest = lineButtons(box, t);
+        rest.forEach(function (b) { b.disabled = true; });
+        t.disabled = true;
+        t.textContent = "Putting back\u2026";
+        lineMsg(box, "");
+        window.NexusJobLines.restore(booking, t.getAttribute("data-key"), function (r) {
+          if (!r || !r.ok) {
+            rest.forEach(function (b) { b.disabled = false; });
+            t.disabled = false;
+            t.textContent = "Put back";
+            lineMsg(box, "Not put back. " + ((r && r.error) || "Try again."), "err");
+            return;
+          }
+          reopenJobsheet(booking);
+        });
+      }
       else if (act === "release") {
         if (!ensureToken()) return;
         if (!window.confirm("Release this allocation?\n\nThe generator/stock becomes available for other bookings and this item returns to 'not allocated' on the jobsheet.")) return;
@@ -1140,35 +1311,41 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
             reopenJobsheet(booking);
           }).catch(function (err) { alert(err.message); });
       }
+      else if (act === "alloc-crm") {
+        /* "Allocate on board" on a unit Nexy named: allocate THAT unit, for
+           its own dates, through the same save the picker uses. A unit
+           overdue for service goes on like any other: the sheet warns, and
+           nothing is asked (3 Dec 2026). */
+        if (t.disabled) return;   // already on its way: one unit, one board row
+        if (!ensureToken()) return;
+        var crmFleet = String(t.getAttribute("data-fleet") || "").replace(/^#+/, "").trim();
+        if (!crmFleet) { alert("Nexy did not give a fleet number for this unit, so it cannot be matched to a board asset."); return; }
+        t.disabled = true;
+        nexyUnitAsset(booking, crmFleet, slot)
+          .then(function (hit) {
+            /* A different size to the one sold is written down, as the picker does. */
+            var got = Number(hit.generator_size_kva) || 0, sold = slot && slot.kva ? Number(slot.kva) : 0;
+            var subNote = got && sold && got !== sold ? "Size substitution: " + got + " kVA allocated (requested " + sold + " kVA)" : null;
+            /* The button stays off until the sheet is redrawn with the board
+               row, so a second tap cannot make a second row for one unit. */
+            doAllocate(booking, hit.asset_id, subNote, { close: function () {} }, false, null, slot, function () { t.disabled = false; });
+          })
+          .catch(function (err) { alert(err.message); t.disabled = false; });
+      }
       else if (act === "pick-crm") {
         /* The unit is booked in Nexy but has no board allocation to hold the
            pick. Create it from the fleet number Nexy gave us, then pick it.
-           The asset id is resolved from /availability rather than guessed:
-           a CRM unit's asset_id is the synthetic "crm:<fleet>", which is not
-           a real row. If the board has never heard of the unit there is
-           nothing to allocate, and that is said plainly rather than failing
-           with a foreign key error. */
+           The asset id is resolved from /availability rather than guessed
+           (nexyUnitAsset, below). If the board has never heard of the unit
+           there is nothing to allocate, and that is said plainly rather than
+           failing with a foreign key error. */
         if (!ensureToken()) { t.checked = false; return; }
         if (!t.checked) { t.checked = false; return; }   // nothing to un-pick yet
         var fleet = String(t.getAttribute("data-fleet") || "").replace(/^#+/, "").trim();
         if (!fleet) { alert("Nexy did not give a fleet number for this unit, so it cannot be matched to a board asset."); t.checked = false; return; }
         t.disabled = true;
-        var norm = function (v) { return String(v == null ? "" : v).replace(/^#+/, "").trim().toLowerCase(); };
-        var want = norm(fleet);
-        apiGet("/availability?start=" + encodeURIComponent(booking.startDate || "") +
-               "&end=" + encodeURIComponent(booking.endDate || "") +
-               "&dealId=" + encodeURIComponent(booking.pipedriveDealId == null ? "" : booking.pipedriveDealId))
-          .then(function (r) {
-            var b = r.body || {};
-            var hit = null;
-            (b.available || []).forEach(function (x) { if (!hit && norm(x.fleet_number) === want) hit = x; });
-            // Also the conflicted list: the thing blocking it is usually this
-            // very deal's own Nexy booking, so it is exactly the unit we want.
-            (b.conflicted || []).forEach(function (c) {
-              var x = c.asset || c;
-              if (!hit && norm(x.fleet_number) === want) hit = x;
-            });
-            if (!hit || !hit.asset_id) throw new Error("#" + fleet + " is booked in Nexy but the board has no asset with that fleet number. Run a fleet sync, or allocate a board unit instead.");
+        nexyUnitAsset(booking, fleet, null)
+          .then(function (hit) {
             return apiSend("POST", "/allocations", {
               pipedrive_deal_id: booking.pipedriveDealId,
               booking_title: booking.customer || "",
@@ -1339,6 +1516,32 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
     return "on hire to " + esc(window.NexusJobRef ? window.NexusJobRef(c.pipedrive_deal_id) : (c.booking_title || c.pipedrive_deal_id)) + " (" + d(c.hire_start) + " &rarr; " + d(c.hire_end) + ")";
   }
 
+  /* The board's own asset for a unit Nexy named, found by fleet number.
+     A Nexy unit's asset_id on the sheet is the synthetic "crm:<fleet>", which
+     is not a real row, so the asset is looked up from /availability for the
+     window it is going out for (the slot's own dates when it has them).
+     Rejects, in words, when the board holds no unit with that number. */
+  function nexyUnitAsset(booking, fleet, slot) {
+    var norm = function (v) { return String(v == null ? "" : v).replace(/^#+/, "").trim().toLowerCase(); };
+    var want = norm(fleet);
+    return apiGet("/availability?start=" + encodeURIComponent((slot && slot.start) || booking.startDate || "") +
+           "&end=" + encodeURIComponent((slot && slot.end) || booking.endDate || "") +
+           "&dealId=" + encodeURIComponent(booking.pipedriveDealId == null ? "" : booking.pipedriveDealId))
+      .then(function (r) {
+        var b = r.body || {};
+        var hit = null;
+        (b.available || []).forEach(function (x) { if (!hit && norm(x.fleet_number) === want) hit = x; });
+        // Also the conflicted list: the thing blocking it is usually this
+        // very deal's own Nexy booking, so it is exactly the unit we want.
+        (b.conflicted || []).forEach(function (c) {
+          var x = c.asset || c;
+          if (!hit && norm(x.fleet_number) === want) hit = x;
+        });
+        if (!hit || !hit.asset_id) throw new Error("#" + fleet + " is booked in Nexy but the board has no asset with that fleet number. Run a fleet sync, or allocate a board unit instead.");
+        return hit;
+      });
+  }
+
   /* A generator requirement's size and own dates, for the allocate flow. */
   function slotFor(st, idx) {
     if (idx == null || idx === "") return null;
@@ -1396,7 +1599,10 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
       function row(a, sub) {
         var kva = Number(a.generator_size_kva) || 0;
         var tag = sub && size ? ' <span class="subtle">(' + (kva > size ? "larger" : "smaller") + " than requested)</span>" : "";
-        return '<div class="alloc-opt"><span>#' + esc(a.fleet_number) + " " + esc(a.asset_name) + " (" + esc(a.generator_size_kva) + " kVA)" + tag + "</span>" +
+        /* Overdue for service is shown on the unit before it is chosen. It is
+           a warning only, so the unit keeps its place and its button. */
+        var svcTag = a.service && a.service.state !== "ok" ? " " + svcPill(a.service) : "";
+        return '<div class="alloc-opt"><span>#' + esc(a.fleet_number) + " " + esc(a.asset_name) + " (" + esc(a.generator_size_kva) + " kVA)" + tag + svcTag + "</span>" +
           '<button class="fleet-btn sm" data-alloc="' + esc(a.asset_id) + '"' + (sub ? ' data-sub-kva="' + esc(a.generator_size_kva) + '"' : "") + ">Allocate</button></div>";
       }
 
@@ -1835,10 +2041,14 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
     setTimeout(function () { (v.supplier ? item : sup).focus(); }, 30);
   }
 
-  function doAllocate(booking, assetId, overrideNote, modal, crossHire, replaceId, slot) {
+  /* onFail (optional) is called whenever the allocation did not go through,
+     so a one-tap caller can give its button back. On success the sheet is
+     redrawn, so there is nothing to give back. */
+  function doAllocate(booking, assetId, overrideNote, modal, crossHire, replaceId, slot, onFail) {
     var payload = { pipedrive_deal_id: booking.pipedriveDealId, booking_title: booking.customer || "", asset_id: assetId || null,
       hire_start: (slot && slot.start) || booking.startDate || null, hire_end: (slot && slot.end) || booking.endDate || null, override_note: overrideNote || null };
     if (crossHire) payload.allocation_status = "cross_hire_required";
+    var failed = function () { if (typeof onFail === "function") onFail(); };
     // Change = replace THIS slot's unit (PATCH the row); Allocate / Add = a new
     // row (POST). The DB has no one-per-deal cap, so a deal holds many gensets.
     function send() {
@@ -1846,19 +2056,18 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
         ? apiSend("PATCH", "/allocations?id=" + encodeURIComponent(replaceId), payload)
         : apiSend("POST", "/allocations", payload);
     }
+    /* An overdue unit is allocated like any other. The server sends the
+       warning back with the allocation and the sheet shows it under the
+       table; there is no note to type (Justin, 3 Dec 2026). */
     send().then(function (r) {
       if (!r.body.ok) {
-        if (/overdue/i.test(r.body.error || "")) {
-          var note = window.prompt(r.body.error + "\nEnter an override note to proceed:", "");
-          if (note && note.trim()) { payload.override_note = note.trim(); return send().then(function (r2) { if (r2.body.ok) { modal.close(); reopenJobsheet(booking); } else alert(r2.body.error); }); }
-          return;
-        }
         alert(r.body.error || "Allocation failed");
+        failed();
         return;
       }
       modal.close();
       reopenJobsheet(booking);
-    }).catch(function (e) { alert(e.message); });
+    }).catch(function (e) { alert(e.message); failed(); });
   }
 
   /* The job as people say it: "NEX-1521 - Acme", never the raw deal cuid. */
@@ -1991,9 +2200,9 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
     });
   }
 
-  /* Gated ready-for-dispatch: requires complete allocation; service-overdue
-     generators additionally require an override note. app.js enforces the
-     completeness gate; the API re-checks server-side regardless. */
+  /* Ready for dispatch is a person's call: the sheet says what is still open
+     (app.js) and marks the job ready anyway. A unit overdue for service is
+     a warning on the sheet, nothing more. */
   /* Released and cancelled rows are still in the cache.
      store.listAllocations has no status filter, so /api/jobsheet hands back
      every row a deal ever had, oldest first. computeJobStatus filters them
@@ -2018,26 +2227,11 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
       return (a.asset_id || a.allocation_status === "cross_hire_required") && isLiveAlloc(a);
     })[0];
     if (!genAlloc) { alert("Nothing is allocated to this job yet, so there is nothing to mark ready. Allocate a generator, or record a cross-hire, first."); return; }
+    /* A unit overdue for service is marked ready like any other. It used to
+       stop here for an override note, typed into a prompt. Justin, 3 Dec
+       2026: "create a warning only, no notes required". The warning is the
+       amber line under the equipment table; nothing here waits on it. */
     var patch = { dispatch_status: makeReady ? "ready" : "picked" };
-    if (makeReady && genAlloc.service && genAlloc.service.state === "overdue") {
-      /* An overdue machine still goes out sometimes, and the note is how that
-         decision gets a name against it. Asking only works where a dialog
-         works: window.prompt is silently blocked in the CRM iframe, and a
-         null answer here used to read as "cancelled", so from inside the CRM
-         an overdue unit could never be marked ready and nothing said why.
-         Framed, we record the decision instead of losing it. */
-      var canAsk = true;
-      try { canAsk = window.top === window.self; } catch (e) { canAsk = false; }
-      if (canAsk) {
-        var note = window.prompt("This generator is service OVERDUE. Enter an override note to confirm dispatch readiness:", genAlloc.override_note || "");
-        if (!note || !note.trim()) return;   /* a real person said no */
-        patch.override_note = note.trim();
-      } else {
-        var who = window.jsWho ? window.jsWho() : "";
-        patch.override_note = genAlloc.override_note ||
-          ("Marked ready with service overdue" + (who ? " by " + who : "") + " (from the CRM jobsheet)");
-      }
-    }
     apiSend("PATCH", "/allocations?id=" + encodeURIComponent(genAlloc.allocation_id), patch).then(function (r) {
       if (!r.body.ok) { alert(r.body.error || "Failed to update dispatch state"); return; }
       reopenJobsheet(booking);
