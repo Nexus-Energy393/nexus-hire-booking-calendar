@@ -262,9 +262,12 @@ function bookingUnits(b) {
      answer until the job's allocations (or the day) change. */
   var today = ymdStr(new Date());
   var hit = UNIT_CACHE && UNIT_CACHE.get(b);
-  if (hit && hit.allocs === allocs && hit.today === today && hit.end === b.endDate && hit.start === b.startDate) return hit.units;
+  /* qty and the unit list too: a line deleted on the jobsheet (or put back)
+     changes them without touching the allocations or the dates. */
+  if (hit && hit.allocs === allocs && hit.today === today && hit.end === b.endDate && hit.start === b.startDate &&
+      hit.qty === b.generatorQty && hit.sold === b.generatorUnits) return hit.units;
   var units = RS.unitPeriods(b, allocs);
-  if (UNIT_CACHE) UNIT_CACHE.set(b, { allocs: allocs, today: today, start: b.startDate, end: b.endDate, units: units });
+  if (UNIT_CACHE) UNIT_CACHE.set(b, { allocs: allocs, today: today, start: b.startDate, end: b.endDate, qty: b.generatorQty, sold: b.generatorUnits, units: units });
   return units;
 }
 /* "1 of 2 back" while a job is part-returned; "" otherwise. */
@@ -478,8 +481,25 @@ function loadBookings() {
 }
 
 /* ---------- fleet allocations -> calendar status (live, not cosmetic) ---------- */
+/* Lines deleted on a jobsheet come off the booking itself, so the calendar
+   row, the lanes, the jobsheet and Job Control all count the same lines (see
+   applyRemovedLines in resourcing-status.js).
+
+   Only once this screen has read the list of deletions. The feed arrives with
+   them already taken off by the server; applying an empty list before the
+   first read lands would put every deleted line back for a moment. */
+function applyRemovedLinesAll() {
+  var RS = window.NexusResourcing;
+  if (!RS || !RS.applyRemovedLines || !STATE.acksLoaded) return;
+  (STATE.bookings || []).forEach(function (b) {
+    if (!b || b.isGroup || b.kind === "event") return;
+    RS.applyRemovedLines(b, acksFor(b));
+  });
+}
+
 function applyResourcingStatuses() {
   if (!window.NexusResourcing) return;
+  applyRemovedLinesAll();
   var byDeal = STATE.allocationsByDeal || {};
   var hoursByDeal = STATE.hoursByDeal || {};
   STATE.bookings.forEach(function (b) {
@@ -582,11 +602,23 @@ function refresh() {
   STATE.updating = true;
   syncDbIndicator();
   updateDataSourceNote();
-  return loadBookings().then(function (bookings) {
+  /* The list of deleted lines and accepted warnings is read WITH the feed,
+     every refresh, and the two land together. Read once at start-up, a line
+     deleted on the yard tablet never reached the office screen; read after
+     the feed, the feed (cached for a minute on the server) would paint a
+     line that was deleted ten seconds ago before the list took it off again.
+     Never held up by it for long: a slow read is left to finish on its own,
+     and the first load is read by init() as it always was. */
+  var acksRead = STATE.acksLoaded
+    ? Promise.race([loadAcknowledgements(), delay(2500)]).catch(function () {})
+    : Promise.resolve();
+  return Promise.all([loadBookings(), acksRead]).then(function (both) {
+    var bookings = both[0];
     STATE.updating = false;
     STATE.bookings = bookings;
     STATE.lastUpdated = new Date();
     STATE.loaded = true;
+    applyRemovedLinesAll();
     syncDbIndicator();
     updateDataSourceNote();
     populateFilterOptions();
@@ -890,6 +922,7 @@ function loadAcknowledgements() {
         (by[k] = by[k] || []).push(row);
       });
       STATE.acks = by;
+      STATE.acksLoaded = true;
       // Recompute, not just re-render. The tile colour is read from
       // b.resourcingStatus, which was worked out before the acknowledgements
       // arrived, so an accepted warning kept colouring the calendar even
@@ -1054,6 +1087,103 @@ function setElectricalConfirmed(b, btn, confirmed) {
       alert((confirmed ? "The confirmation was not saved.\n\n" : "The confirmation was not removed.\n\n") + ackFailure(e));
     });
 }
+
+/* ---------- delete a line from a job, or put it back ----------
+   Justin, 3 Dec 2026: "Enable a line item to be deleted, ie: Generator
+   20 kVA #2, Tue 1 Dec to Mon 7 Dec, 7 days".
+
+   A deletion is one signed row in the acknowledgements table (who, when, the
+   words on the line), keyed to exactly what the deal sold, so it lapses by
+   itself if the quote changes. It changes nothing in Nexy: the deal and its
+   quote stand. The rules are in resourcing-status.js (applyRemovedLines).
+
+   fleet.js draws the Delete and Put back buttons and calls these. Both answer
+   done({ ok, error? }) and never throw; the screen is repainted from the
+   booking before done is called. */
+function jobLineBookings(b) {
+  /* The booking the sheet was opened with, and the copy the last refresh
+     brought in: the same job, possibly two objects. */
+  var list = [b];
+  (STATE.bookings || []).forEach(function (x) {
+    if (x !== b && x && !x.isGroup && String(x.pipedriveDealId) === String(b.pipedriveDealId)) list.push(x);
+  });
+  return list;
+}
+function jobLineRepaint(b) {
+  var RS = window.NexusResourcing;
+  jobLineBookings(b).forEach(function (x) { if (RS && RS.applyRemovedLines) RS.applyRemovedLines(x, acksFor(x)); });
+  applyResourcingStatuses();
+  render();
+  if (document.getElementById("jsStatusPill")) {
+    var cur = jobLineBookings(b).pop();
+    jsUpdateStatusUI(cur);
+  }
+}
+/* One change to a job's lines at a time. Which record a deletion writes
+   depends on the ones already saved ("the second of three"), so two sent
+   together would both write the first and one line would quietly stay. */
+var JOB_LINE_BUSY = {};
+function jobLineBusy(b, done) {
+  var id = String(b.pipedriveDealId);
+  if (JOB_LINE_BUSY[id]) { done({ ok: false, error: "The last change to this job is still saving. Try again in a moment." }); return true; }
+  JOB_LINE_BUSY[id] = true;
+  return false;
+}
+function jobLineFree(b) { delete JOB_LINE_BUSY[String(b.pipedriveDealId)]; }
+
+function removeJobLine(b, line, done) {
+  done = done || function () {};
+  var RS = window.NexusResourcing;
+  if (!b || !RS || !RS.removalForSlot) { done({ ok: false, error: "This line cannot be deleted here." }); return; }
+  if (!groupsAuthHeaders()["x-fleet-admin-token"]) { done({ ok: false, error: "Enter the Fleet admin token (Sync view) to delete a line." }); return; }
+  if (jobLineBusy(b, done)) return;
+  var finish = done;
+  done = function (r) { jobLineFree(b); finish(r); };
+  var rec = line && line.kind === "stock" ? RS.removalForCable(b) : RS.removalForSlot(b, line && line.slot, acksFor(b));
+  if (!rec) { done({ ok: false, error: "A job keeps at least one generator line, so this one stays." }); return; }
+  /* Asked once per device and kept. A deletion with a name against it is the
+     record; with no name it still carries its time. */
+  var who = jsWho({ ask: true });
+  var dealId = String(b.pipedriveDealId);
+  var text = String((line && line.text) || rec.label).slice(0, 400);
+  fetch(groupsApiBase() + "/acknowledgements", {
+    method: "POST", headers: groupsAuthHeaders(),
+    body: JSON.stringify({ dealId: dealId, key: rec.key, text: text, note: "Line deleted on the jobsheet", by: who || null })
+  })
+    .then(function (r) { return r.json().catch(function () { throw new Error("The board returned an error (HTTP " + r.status + "). Try again."); }); })
+    .then(function (res) {
+      if (!res.ok) throw new Error(res.error || "The board did not accept it. Try again.");
+      setLocalAck(b, rec.key, res.acknowledgement || { deal_id: dealId, warning_key: rec.key, warning_text: text,
+        note: "Line deleted on the jobsheet", acknowledged_by: who || null, acknowledged_at: new Date().toISOString() });
+      jobLineRepaint(b);
+      done({ ok: true, key: rec.key, label: rec.label });
+      loadAcknowledgements().then(render);
+    })
+    .catch(function (e) { done({ ok: false, error: ackFailure(e) }); });
+}
+function restoreJobLine(b, key, done) {
+  done = done || function () {};
+  if (!b || !key) { done({ ok: false, error: "Nothing to put back." }); return; }
+  if (!groupsAuthHeaders()["x-fleet-admin-token"]) { done({ ok: false, error: "Enter the Fleet admin token (Sync view) to put a line back." }); return; }
+  if (jobLineBusy(b, done)) return;
+  var finish = done;
+  done = function (r) { jobLineFree(b); finish(r); };
+  /* Under whichever id the record was written against. */
+  var row = ackRowFor(b, key);
+  var dealId = String((row && row.deal_id) || b.pipedriveDealId);
+  fetch(groupsApiBase() + "/acknowledgements?dealId=" + encodeURIComponent(dealId) + "&key=" + encodeURIComponent(key),
+        { method: "DELETE", headers: groupsAuthHeaders() })
+    .then(function (r) { return r.json().catch(function () { throw new Error("The board returned an error (HTTP " + r.status + "). Try again."); }); })
+    .then(function (res) {
+      if (!res.ok) throw new Error(res.error || "The board did not accept it. Try again.");
+      setLocalAck(b, key, null);
+      jobLineRepaint(b);
+      done({ ok: true });
+      loadAcknowledgements().then(render);
+    })
+    .catch(function (e) { done({ ok: false, error: ackFailure(e) }); });
+}
+window.NexusJobLines = { remove: removeJobLine, restore: restoreJobLine, fmtWhen: function (v) { return jsFmtAckWhen(v); } };
 
 function groupOfBooking(b) {
   var g = STATE.groups || {};

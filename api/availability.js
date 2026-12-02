@@ -14,6 +14,7 @@ const auth = require("../lib/auth");
 const http = require("../lib/http");
 const fleetSync = require("../lib/fleet-sync");
 const feed = require("../lib/feed");
+const R = require("../lib/resourcing");
 
 module.exports = async function handler(req, res) {
   http.cors(res, "GET, OPTIONS");
@@ -48,8 +49,14 @@ module.exports = async function handler(req, res) {
     let external = [];
     try { external = feed.crmAllocations(await feed.getBookings()); } catch (e) { /* feed down: board rows only */ }
     const result = await store.generatorAvailability(candidate, external);
-res.status(200).json({ ok: true, dbConfigured: true, kind: "generator",
-      available: result.available, conflicted: result.conflicted, crossHireRequired: result.crossHireRequired });
+    /* Each unit says where its service stands, so the picker can show
+       "Service overdue" beside a unit BEFORE it is chosen. It is a warning
+       only (Justin, 3 Dec 2026): the unit stays in the available list. */
+    const withService = function (a) { return a ? Object.assign({}, a, { service: R.serviceStatus(a) }) : a; };
+    res.status(200).json({ ok: true, dbConfigured: true, kind: "generator",
+      available: (result.available || []).map(withService),
+      conflicted: (result.conflicted || []).map(function (c) { return Object.assign({}, c, { asset: withService(c.asset) }); }),
+      crossHireRequired: result.crossHireRequired });
   } catch (e) {
     console.error("[api/availability]", e.message);
     res.status(500).json({ ok: false, error: e.message });

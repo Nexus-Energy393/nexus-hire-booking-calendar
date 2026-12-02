@@ -38,8 +38,8 @@ test("a machine in the workshop is NOT offered for hire", () => {
   assert.ok(!offered.includes("in_service"), "a machine in the workshop was offered: " + offered);
   assert.ok(!offered.includes("unavailable"));
   assert.ok(!offered.includes("retired"));
-  // service_due stays usable on purpose: it is a warning, gated at allocate
-  // time with an override note.
+  // service_due stays usable on purpose: it is a warning only (since 3 Dec
+  // 2026 allocating it asks for nothing).
   assert.ok(offered.includes("service_due"), "service_due must stay offerable");
   assert.ok(offered.includes("available"));
 });

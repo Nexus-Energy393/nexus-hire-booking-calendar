@@ -11,8 +11,12 @@
  *   - explicit cross-hire request                      => "cross_hire_required"
  *   - otherwise                                        => "allocated"
  *
- * Service-overdue override rule: if the chosen generator is service-overdue,
- * an override_note is REQUIRED to confirm the allocation.
+ * Service overdue is a WARNING, never a refusal. Justin, 3 Dec 2026: "if a
+ * generator is to be picked and it is overdue for a service, create a warning
+ * only, no notes required." This used to answer 409 until an override_note
+ * was sent, which is how ticking Picked on #351 (235 h past its service, on
+ * NEX-1707) failed from the yard. The answer now carries `warning` with the
+ * words to show, and the allocation is made.
  */
 const db = require("../lib/db");
 const store = require("../lib/store-fleet");
@@ -69,11 +73,9 @@ const { crmConflict, conflictLine } = require("../lib/nexy-returns");
 async function resolveSerialisedStatus(body) {
   const asset = await store.getAsset(body.asset_id);
   if (!asset) return { error: "Asset not found." };
-  // Service-overdue override gate.
+  // Read, and handed back as a warning. It never stops the allocation.
   const svc = R.serviceStatus(asset);
-  if (svc.state === "overdue" && !body.override_note && body.allocation_status !== "cross_hire_required") {
-    return { error: "Fleet #" + asset.fleet_number + " is service OVERDUE. An override_note is required to allocate it." };
-  }
+  const warning = R.serviceWarning(asset, svc);
   if (body.allocation_status === "cross_hire_required") return { status: "cross_hire_required" };
   const allocs = await store.liveAllocationsForAsset(body.asset_id);
   // Resolve the candidate's deal id so a deal never conflicts with its own
@@ -86,11 +88,11 @@ async function resolveSerialisedStatus(body) {
   const conflicts = R.findAssetConflicts(
     { hire_start: body.hire_start, hire_end: body.hire_end, allocation_id: body.allocation_id, pipedrive_deal_id: dealId },
     allocs, body.allocation_id);
-  if (conflicts.length) return { status: "conflict", conflicts: conflicts };
+  if (conflicts.length) return { status: "conflict", conflicts: conflicts, service: svc, warning: warning };
   // Then what Nexy knows: an online booking or a deal-page allocation on this unit.
   const crm = await crmConflict(dealId, asset.fleet_number);
-  if (crm) return { status: "conflict", conflicts: [crm], crm: true };
-  return { status: "allocated", service: svc };
+  if (crm) return { status: "conflict", conflicts: [crm], crm: true, service: svc, warning: warning };
+  return { status: "allocated", service: svc, warning: warning };
 }
 
 module.exports = async function handler(req, res) {
@@ -247,7 +249,11 @@ module.exports = async function handler(req, res) {
         console.error("[api/allocations] CRM mirror error:", e.message);
       }
 
-      res.status(req.method === "POST" ? 201 : 200).json({ ok: true, allocation: row, nexy: nexy });
+      const out = { ok: true, allocation: row, nexy: nexy };
+      /* Only when a unit was chosen in this call, so a pick or a date change
+         on a unit already going out does not say it again. */
+      if (resolved && resolved.warning) { out.warning = resolved.warning; out.service = resolved.service; }
+      res.status(req.method === "POST" ? 201 : 200).json(out);
       return;
     }
 

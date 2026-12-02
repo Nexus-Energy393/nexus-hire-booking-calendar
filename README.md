@@ -203,7 +203,7 @@ Record `hours_out` then `hours_in` per hire. `runtime = hours_in - hours_out`; `
 
 ### Service interval logic
 
-Default interval **300** engine hours. `next_service_due = last_service_hours + service_interval_hours`; `hours_until_due = next_service_due - current_engine_hours`. Within **50** hours &rarr; "service due soon" (warning); at/over due &rarr; "service overdue" (critical). Service-due-soon does **not** block dispatch (strong warning only); service-overdue requires an **override note** to allocate. Adding a service record updates `last_service_hours`, recomputes the next due, and clears open service alerts.
+Default interval **300** engine hours. `next_service_due = last_service_hours + service_interval_hours`; `hours_until_due = next_service_due - current_engine_hours`. Within **50** hours &rarr; "service due soon" (warning); at/over due &rarr; "service overdue" (critical). Neither state blocks anything: due soon and overdue are both **warnings only**. An overdue unit can be allocated, picked and marked ready with no note; the jobsheet and the allocate picker say it is overdue, and by how many hours (since 3 Dec 2026; before that an overdue unit needed an override note). Adding a service record updates `last_service_hours`, recomputes the next due, and clears open service alerts.
 
 ### Write API security
 

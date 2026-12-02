@@ -363,17 +363,17 @@ test("a size difference is amber on the sheet, not red", () => {
   assert.match(css, /\.jobsheet \.js-field \.v\.sub \{ color: var\(--warning\)/);
 });
 
-test("an overdue machine can still be marked ready from inside the CRM", () => {
-  // window.prompt is blocked in the iframe too, and a null answer read as
-  // "cancelled" - so from the CRM an overdue unit could never be marked ready
-  // and nothing on screen said why. Framed, the decision is recorded instead.
+test("an overdue machine is marked ready with nothing asked, framed or not", () => {
+  // Justin, 3 Dec 2026: "if a generator is to be picked and it is overdue for
+  // a service, create a warning only, no notes required." This used to stop
+  // for an override note in a window.prompt (or write one by itself inside the
+  // CRM frame). Now it asks nothing and writes no note.
   const fleetJs = readFileSync(path.join(ROOT, "fleet.js"), "utf8");
   const fn = /function setDispatchReady\(booking, makeReady, done\)[\s\S]*?\n  \}/.exec(fleetJs);
   assert.ok(fn);
-  assert.match(fn[0], /window\.top === window\.self/);
-  assert.match(fn[0], /Marked ready with service overdue/);
-  // A person who CAN be asked and says no is still a no.
-  assert.match(fn[0], /if \(!note \|\| !note\.trim\(\)\) return;/);
+  assert.ok(!/window\.prompt/.test(fn[0]), "marking ready must not ask for a note");
+  assert.ok(!/override_note/.test(fn[0]), "marking ready must not write an override note");
+  assert.match(fn[0], /var patch = \{ dispatch_status: makeReady \? "ready" : "picked" \};/);
 });
 
 test("a job going out on a cross-hire can be marked ready", () => {

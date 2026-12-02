@@ -58,6 +58,23 @@ The jobsheet's header is now Job Control. It reads the job and says what to do n
 - The sign-off block is hidden on screen and still prints and exports to PDF.
 - Tests: `npm test -- job-brain`, and in a browser `node test/e2e/job-control.e2e.js` (needs Playwright).
 
+## Delete a line, and overdue service is a warning only (3 Dec 2026)
+
+Justin: "Enable a line item to be deleted, ie: Generator 20 kVA #2 ... also, if a generator is to be picked and it is overdue for a service, create a warning only, no notes required."
+
+**Delete a line.** A line on the jobsheet with nothing allocated to it has a Delete button (a second tap confirms). What was deleted is listed under the table with who, when and Put back.
+
+- It is a note on the board, not a change to the deal: nothing in Nexy is touched, and the quote and its price stand.
+- The record is one row in `acknowledged_warnings`, the same table an accepted warning uses, with a key that starts `line-removed:`. No new table.
+- The key names the exact fact: the size and dates the line was sold for and how many such lines the quote had (`line-removed:gen:20:-:-:of3:1` is "one of three 20 kVA"). If the quote changes, the record no longer matches and every line the deal sells comes back by itself.
+- A job always keeps one generator line, and a unit already on the job is never hidden.
+- The rule is pure and shared: `applyRemovedLines` in `resourcing-status.js` sets the booking's own `generatorQty`, `generatorUnits` and `cableSet` (what the deal sold is kept beside them as `sold...`), so the calendar row, the lanes, the jobsheet, Job Control and Claude's review all count the same lines. The browser applies it in `app.js` (`applyRemovedLinesAll`, `window.NexusJobLines`); the server applies it in `lib/removed-lines.js`, called from `/api/bookings` and `lib/feed.js`.
+- To undo everything by hand: `DELETE FROM acknowledged_warnings WHERE warning_key LIKE 'line-removed:%'`.
+
+**Overdue service.** An overdue unit used to need an override note to allocate it, and another to mark the job ready. Both are gone. `/api/allocations` never refuses for service; it answers with `warning` ("#351 is overdue for service by 235 h.") and the jobsheet shows one amber line per overdue unit. The allocate picker shows "Service overdue 235h" beside a unit before it is chosen (`/api/availability` sends each unit's `service`), and a unit Nexy named that has no board row yet is flagged too (`GET /api/jobsheet?dealId=..&fleet=351` answers `serviceByFleet`). Job Control still lists it as a check with "Find a swap", and Claude still prefers a unit inside its service.
+
+Tests: `npm test -- removed-lines service-warning`, and in a browser `node test/e2e/delete-line.e2e.js` (needs Playwright).
+
 ## Outstanding / roadmap
 
 - Many won deals lack a hire **start date**, so they land in Missing Info / needs-review. That is a data-entry task for the team in Nexy, not an app bug.

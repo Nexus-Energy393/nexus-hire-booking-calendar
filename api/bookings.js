@@ -43,6 +43,12 @@ module.exports = async function handler(req, res) {
 
   try {
     const full = await fetchBookings();
+    /* Lines deleted on a jobsheet come off the booking before anything reads
+       it: what the board draws, and the date sync below that seats each
+       allocation in a line. Read-only, and never fails the feed (see
+       lib/removed-lines.js). */
+    try { await require('../lib/removed-lines').applyTo(full); }
+    catch (e0) { console.warn('[api/bookings] deleted lines not applied:', e0.message); }
     /* Each deal's cross-hires come with their cost (the mend below compares
        it with the board's); this feed is public, so the cost stops here. */
     const bookings = require('../lib/cross-hire-sync').publicBookings(full);
