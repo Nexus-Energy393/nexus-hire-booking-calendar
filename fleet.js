@@ -1023,7 +1023,12 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
                  or swapped for one of ours from inside the sheet. */
               ? '<button class="fleet-btn sm" data-act="xhire-edit" data-slot="' + idx + '" data-alloc="' + esc(a.allocation_id) + '">Edit</button>' +
                 '<button class="fleet-btn sm danger" data-act="release" data-alloc="' + esc(a.allocation_id) + '">Remove</button>'
-              : offBtn + '<button class="fleet-btn sm" data-act="alloc-gen" data-slot="' + idx + '"' + (boardRow ? ' data-alloc="' + esc(a.allocation_id) + '"' : "") + ">" + (a ? (boardRow ? "Change" : "Allocate on board") : "Allocate generator") + "</button>" +
+              /* A unit Nexy named is allocated here in one tap (alloc-crm).
+                 The button used to open the whole fleet picker, to choose
+                 again the unit already chosen on the deal. */
+              : offBtn + (a && !boardRow && a.source === "crm"
+                  ? '<button class="fleet-btn sm" data-act="alloc-crm" data-slot="' + idx + '" data-fleet="' + esc(a.fleet_number || (a.asset && a.asset.fleet_number) || "") + '" title="Records this unit on the board, so it can be picked and its engine hours and fuel recorded here">Allocate on board</button>'
+                  : '<button class="fleet-btn sm" data-act="alloc-gen" data-slot="' + idx + '"' + (boardRow ? ' data-alloc="' + esc(a.allocation_id) + '"' : "") + ">" + (a ? (boardRow ? "Change" : "Allocate on board") : "Allocate generator") + "</button>") +
                 (boardRow ? '<button class="fleet-btn sm danger" data-act="release" data-alloc="' + esc(a.allocation_id) + '">Remove</button>' : "") +
                 (a ? "" : '<button class="fleet-btn sm warn" data-act="xhire-gen" data-slot="' + idx + '">Cross-hire</button>') +
                 (!a && canDelete && genLineCount > 1 ? delBtn("generator", idx, req) : "");
@@ -1185,7 +1190,21 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
         if (anyRefuel) html += '<div class="rs-alert warn">⛽ Ongoing onsite refuelling required — schedule refuelling visits for this hire.</div>';
         if (anyAuto) html += '<div class="rs-auto-note">Auto On-Hire put the units marked <span class="alloc-badge auto">Auto</span> on hire on the start day: hours out from each unit\'s last return, fuel out at 100%. Type over them and save if the meter says otherwise.</div>';
       } else {
-        html += '<div class="rs-note">Allocate a generator to record engine hours &amp; fuel.</div>';
+        /* Nothing on the board to record against. When the job's unit was
+           allocated in Nexy, say that, and how to record on it: "Allocate a
+           generator" under a row that reads Allocated was the board
+           contradicting itself (Justin, 30 Nov 2026: "I have allocated the
+           #351"). */
+        var nexyOnly = (st.requirements || []).filter(function (r) { return r.kind === "generator" && r.alloc && r.alloc.source === "crm" && !r.alloc.allocation_id; })
+          .map(function (r) { return "#" + String(r.alloc.fleet_number || (r.alloc.asset && r.alloc.asset.fleet_number) || "").replace(/^#+/, ""); });
+        if (nexyOnly.length) {
+          var who = nexyOnly.length === 1 ? nexyOnly[0] + " is" : nexyOnly.slice(0, -1).join(", ") + " and " + nexyOnly[nexyOnly.length - 1] + " are";
+          html += '<div class="rs-note rs-note-nexy">' + esc(who) + " on this job from Nexy. " +
+            (can ? "Tap <strong>Allocate on board</strong>, or tick Picked, to record engine hours &amp; fuel here."
+                 : "Engine hours &amp; fuel are recorded here once " + (nexyOnly.length === 1 ? "it is" : "they are") + " allocated on the board.") + "</div>";
+        } else {
+          html += '<div class="rs-note">Allocate a generator to record engine hours &amp; fuel.</div>';
+        }
       }
 
       box.innerHTML = html;
@@ -1292,35 +1311,41 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
             reopenJobsheet(booking);
           }).catch(function (err) { alert(err.message); });
       }
+      else if (act === "alloc-crm") {
+        /* "Allocate on board" on a unit Nexy named: allocate THAT unit, for
+           its own dates, through the same save the picker uses. A unit
+           overdue for service goes on like any other: the sheet warns, and
+           nothing is asked (3 Dec 2026). */
+        if (t.disabled) return;   // already on its way: one unit, one board row
+        if (!ensureToken()) return;
+        var crmFleet = String(t.getAttribute("data-fleet") || "").replace(/^#+/, "").trim();
+        if (!crmFleet) { alert("Nexy did not give a fleet number for this unit, so it cannot be matched to a board asset."); return; }
+        t.disabled = true;
+        nexyUnitAsset(booking, crmFleet, slot)
+          .then(function (hit) {
+            /* A different size to the one sold is written down, as the picker does. */
+            var got = Number(hit.generator_size_kva) || 0, sold = slot && slot.kva ? Number(slot.kva) : 0;
+            var subNote = got && sold && got !== sold ? "Size substitution: " + got + " kVA allocated (requested " + sold + " kVA)" : null;
+            /* The button stays off until the sheet is redrawn with the board
+               row, so a second tap cannot make a second row for one unit. */
+            doAllocate(booking, hit.asset_id, subNote, { close: function () {} }, false, null, slot, function () { t.disabled = false; });
+          })
+          .catch(function (err) { alert(err.message); t.disabled = false; });
+      }
       else if (act === "pick-crm") {
         /* The unit is booked in Nexy but has no board allocation to hold the
            pick. Create it from the fleet number Nexy gave us, then pick it.
-           The asset id is resolved from /availability rather than guessed:
-           a CRM unit's asset_id is the synthetic "crm:<fleet>", which is not
-           a real row. If the board has never heard of the unit there is
-           nothing to allocate, and that is said plainly rather than failing
-           with a foreign key error. */
+           The asset id is resolved from /availability rather than guessed
+           (nexyUnitAsset, below). If the board has never heard of the unit
+           there is nothing to allocate, and that is said plainly rather than
+           failing with a foreign key error. */
         if (!ensureToken()) { t.checked = false; return; }
         if (!t.checked) { t.checked = false; return; }   // nothing to un-pick yet
         var fleet = String(t.getAttribute("data-fleet") || "").replace(/^#+/, "").trim();
         if (!fleet) { alert("Nexy did not give a fleet number for this unit, so it cannot be matched to a board asset."); t.checked = false; return; }
         t.disabled = true;
-        var norm = function (v) { return String(v == null ? "" : v).replace(/^#+/, "").trim().toLowerCase(); };
-        var want = norm(fleet);
-        apiGet("/availability?start=" + encodeURIComponent(booking.startDate || "") +
-               "&end=" + encodeURIComponent(booking.endDate || "") +
-               "&dealId=" + encodeURIComponent(booking.pipedriveDealId == null ? "" : booking.pipedriveDealId))
-          .then(function (r) {
-            var b = r.body || {};
-            var hit = null;
-            (b.available || []).forEach(function (x) { if (!hit && norm(x.fleet_number) === want) hit = x; });
-            // Also the conflicted list: the thing blocking it is usually this
-            // very deal's own Nexy booking, so it is exactly the unit we want.
-            (b.conflicted || []).forEach(function (c) {
-              var x = c.asset || c;
-              if (!hit && norm(x.fleet_number) === want) hit = x;
-            });
-            if (!hit || !hit.asset_id) throw new Error("#" + fleet + " is booked in Nexy but the board has no asset with that fleet number. Run a fleet sync, or allocate a board unit instead.");
+        nexyUnitAsset(booking, fleet, null)
+          .then(function (hit) {
             return apiSend("POST", "/allocations", {
               pipedrive_deal_id: booking.pipedriveDealId,
               booking_title: booking.customer || "",
@@ -1489,6 +1514,32 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
   function fmtConflict(c) {
     function d(v) { return v ? String(v).slice(0, 10) : "?"; }
     return "on hire to " + esc(window.NexusJobRef ? window.NexusJobRef(c.pipedrive_deal_id) : (c.booking_title || c.pipedrive_deal_id)) + " (" + d(c.hire_start) + " &rarr; " + d(c.hire_end) + ")";
+  }
+
+  /* The board's own asset for a unit Nexy named, found by fleet number.
+     A Nexy unit's asset_id on the sheet is the synthetic "crm:<fleet>", which
+     is not a real row, so the asset is looked up from /availability for the
+     window it is going out for (the slot's own dates when it has them).
+     Rejects, in words, when the board holds no unit with that number. */
+  function nexyUnitAsset(booking, fleet, slot) {
+    var norm = function (v) { return String(v == null ? "" : v).replace(/^#+/, "").trim().toLowerCase(); };
+    var want = norm(fleet);
+    return apiGet("/availability?start=" + encodeURIComponent((slot && slot.start) || booking.startDate || "") +
+           "&end=" + encodeURIComponent((slot && slot.end) || booking.endDate || "") +
+           "&dealId=" + encodeURIComponent(booking.pipedriveDealId == null ? "" : booking.pipedriveDealId))
+      .then(function (r) {
+        var b = r.body || {};
+        var hit = null;
+        (b.available || []).forEach(function (x) { if (!hit && norm(x.fleet_number) === want) hit = x; });
+        // Also the conflicted list: the thing blocking it is usually this
+        // very deal's own Nexy booking, so it is exactly the unit we want.
+        (b.conflicted || []).forEach(function (c) {
+          var x = c.asset || c;
+          if (!hit && norm(x.fleet_number) === want) hit = x;
+        });
+        if (!hit || !hit.asset_id) throw new Error("#" + fleet + " is booked in Nexy but the board has no asset with that fleet number. Run a fleet sync, or allocate a board unit instead.");
+        return hit;
+      });
   }
 
   /* A generator requirement's size and own dates, for the allocate flow. */
@@ -1990,10 +2041,14 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
     setTimeout(function () { (v.supplier ? item : sup).focus(); }, 30);
   }
 
-  function doAllocate(booking, assetId, overrideNote, modal, crossHire, replaceId, slot) {
+  /* onFail (optional) is called whenever the allocation did not go through,
+     so a one-tap caller can give its button back. On success the sheet is
+     redrawn, so there is nothing to give back. */
+  function doAllocate(booking, assetId, overrideNote, modal, crossHire, replaceId, slot, onFail) {
     var payload = { pipedrive_deal_id: booking.pipedriveDealId, booking_title: booking.customer || "", asset_id: assetId || null,
       hire_start: (slot && slot.start) || booking.startDate || null, hire_end: (slot && slot.end) || booking.endDate || null, override_note: overrideNote || null };
     if (crossHire) payload.allocation_status = "cross_hire_required";
+    var failed = function () { if (typeof onFail === "function") onFail(); };
     // Change = replace THIS slot's unit (PATCH the row); Allocate / Add = a new
     // row (POST). The DB has no one-per-deal cap, so a deal holds many gensets.
     function send() {
@@ -2007,11 +2062,12 @@ function fmtDate(v) { if (v == null || v === "") return "\u2014"; var d = new Da
     send().then(function (r) {
       if (!r.body.ok) {
         alert(r.body.error || "Allocation failed");
+        failed();
         return;
       }
       modal.close();
       reopenJobsheet(booking);
-    }).catch(function (e) { alert(e.message); });
+    }).catch(function (e) { alert(e.message); failed(); });
   }
 
   /* The job as people say it: "NEX-1521 - Acme", never the raw deal cuid. */

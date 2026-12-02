@@ -223,9 +223,14 @@ test("the handler allocates and then picks, in that order", () => {
   assert.ok(post < patch, "the allocation must exist before it is picked");
 });
 
+/* The lookup is shared with "Allocate on board" (alloc-crm, 30 Nov 2026), so
+   it lives in one helper both handlers call. */
+const lookupFn = fleetJs.slice(fleetJs.indexOf("function nexyUnitAsset("), fleetJs.indexOf("function slotFor("));
+
 test("the asset id is resolved from the board, never the synthetic crm: id", () => {
   const h = fleetJs.slice(fleetJs.indexOf('act === "pick-crm"'), fleetJs.indexOf('else if (act === "pick")'));
-  assert.match(h, /apiGet\("\/availability/, "it must look the unit up on the board");
+  assert.match(h, /nexyUnitAsset\(booking, fleet, null\)/, "it must look the unit up on the board");
+  assert.match(lookupFn, /apiGet\("\/availability/, "the lookup asks the board what it holds");
   // Not a bare indexOf("crm:") — that string also appears in the comment
   // explaining why, so the test failed on correct code. What matters is which
   // id reaches the POST body.
@@ -236,8 +241,21 @@ test("the asset id is resolved from the board, never the synthetic crm: id", () 
 });
 
 test("an unknown fleet number is explained, not thrown as a foreign key error", () => {
-  const h = fleetJs.slice(fleetJs.indexOf('act === "pick-crm"'), fleetJs.indexOf('else if (act === "pick")'));
-  assert.match(h, /the board has no asset with that fleet number/);
+  assert.match(lookupFn, /the board has no asset with that fleet number/);
+  assert.match(lookupFn, /if \(!hit \|\| !hit\.asset_id\) throw new Error/);
+});
+
+/* Allocate on board, on a unit Nexy named: that unit, in one tap. It used to
+   open the whole fleet picker to choose again the unit chosen on the deal. */
+test("Allocate on board on a Nexy unit allocates that unit, once", () => {
+  const row = fleetJs.slice(fleetJs.indexOf('if (req.kind === "generator") {\n          if (a && a.asset) {'), fleetJs.indexOf("statusCell = a"));
+  assert.match(row, /a && !boardRow && a\.source === "crm"[\s\S]*data-act="alloc-crm"/, "a Nexy unit's button is the one-tap allocate");
+  const h = fleetJs.slice(fleetJs.indexOf('act === "alloc-crm"'), fleetJs.indexOf('act === "pick-crm"'));
+  assert.match(h, /if \(t\.disabled\) return;/, "a second tap must not make a second row");
+  assert.match(h, /nexyUnitAsset\(booking, crmFleet, slot\)/, "the unit is looked up on the board, for its own dates");
+  assert.match(h, /doAllocate\(booking, hit\.asset_id, subNote/, "it saves through the same path as the picker");
+  const code = h.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+  assert.ok(code.indexOf("crm:") === -1 && code.indexOf("a.asset_id") === -1, "the synthetic crm: id must never be posted");
 });
 
 test("a failure puts the tick back rather than leaving a lie on screen", () => {

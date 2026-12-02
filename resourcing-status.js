@@ -291,8 +291,15 @@
         }));
       }
     }
-    for (var i = 0; i < gens.length; i++) {
-      var k = allocatedKva(gens[i]);
+    /* A unit allocated in Nexy is going on the truck too. Only the mixed-size
+       path above folded those in, so NEX-1707 (30 Nov 2026: a 20 kVA sale
+       with #351, a 35, allocated on the deal in Nexy) read "Generator size
+       allocated 20 kVA" directly above a row naming the 35 kVA unit. Board
+       rows still lead: mergeCrmUnits only adds a Nexy unit the board has no
+       row for. */
+    var going = mergeCrmUnits(gens, booking);
+    for (var i = 0; i < going.length; i++) {
+      var k = allocatedKva(going[i]);
       if (k != null) return fmtKva(k);
     }
     return fmtKva(requiredKva(booking));
