@@ -160,6 +160,15 @@ test("the hatch sits under the bar's words and lets a click through", () => {
   assert.match(rule[1], /pointer-events: none/);
 });
 
+test("stood down does not look like tentative: its stripes are upright, tentative's hatch is diagonal", () => {
+  // Found on the live board, 30 Dec 2026: a tentative booking is already drawn
+  // as a diagonal grey hatch, and the stand down mark was a diagonal hatch too.
+  const css = fs.readFileSync(path.join(ROOT, "styles.css"), "utf8");
+  const angle = (sel) => { const r = new RegExp(sel.replace(/\./g, "\\.") + " \\{([^}]*)\\}").exec(css); assert.ok(r, sel + " has no rule"); return /repeating-linear-gradient\((\d+)deg/.exec(r[1])[1]; };
+  assert.equal(angle(".tl-bar.is-prospective"), "135");
+  assert.equal(angle(".tl-bar-sd"), "90");
+});
+
 test("no em dashes in anything this adds", () => {
   for (const f of ["stand-down.js", "test/stand-down.test.js"]) {
     assert.ok(!fs.readFileSync(path.join(ROOT, f), "utf8").includes("\u2014"), f + " has an em dash");

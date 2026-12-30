@@ -3806,9 +3806,9 @@ body.js-exporting .rs-removed, body.js-exporting .rs-line-msg { display: none !i
 
 /* ---- stand down: a set that is on site and not working ---------------------
    Nexy sends the dates (stand-down.js). It is not a readiness state, so it
-   takes no readiness colour: a neutral slate, hatched, over the stood down
-   days of the bar, and the words "Stood down until Mon 11 Jan" on the row.
-   The hatch is decoration only: clicks pass through it to the bar. */
+   takes no readiness colour: upright stripes over the stood down days of the
+   bar, and the words "Stood down until Mon 11 Jan" on the row. The stripes
+   are decoration only: clicks pass through them to the bar. */
 .sd-ico { flex: 0 0 auto; vertical-align: -1px; margin-right: 4px; }
 .tl { --sd: var(--muted); }
 /* Inside the bar and under its words (z-index -1 in the bar's own stacking
@@ -3819,10 +3819,13 @@ body.js-exporting .rs-removed, body.js-exporting .rs-line-msg { display: none !i
   position: absolute; z-index: -1; top: 0; bottom: 0; pointer-events: none;
   left: calc((100% + 5px) * var(--sd-from, 0) - 4px);
   width: calc((100% + 5px) * var(--sd-span, 0));
+  /* Upright stripes, like the pause mark. NOT the diagonal hatch: on this
+     board a diagonal grey hatch already means a tentative booking
+     (.tl-bar.is-prospective), and a stood down hire is a confirmed one. */
   background:
-    repeating-linear-gradient(135deg,
-      color-mix(in srgb, var(--panel) 88%, transparent) 0 5px,
-      color-mix(in srgb, var(--panel) 38%, transparent) 5px 10px);
+    repeating-linear-gradient(90deg,
+      color-mix(in srgb, var(--panel) 90%, transparent) 0 3px,
+      color-mix(in srgb, var(--panel) 30%, transparent) 3px 9px);
   border-left: 1.5px dashed color-mix(in srgb, var(--text) 50%, transparent);
   border-right: 1.5px dashed color-mix(in srgb, var(--text) 50%, transparent);
 }
