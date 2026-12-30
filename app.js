@@ -88,6 +88,16 @@ function fmtShort(d) { return d ? d.toLocaleDateString("en-AU", {day:"numeric",m
 function fmtWhen(d) { return d ? d.toLocaleDateString("en-AU", {weekday:"short", day:"numeric", month:"short"}) : "TBC"; }
 function startOfWeek(d) { var x = startOfDay(d); var day = (x.getDay()+6)%7; return addDays(x, -day); } // Monday start
 
+// ---------- stand down (stand-down.js): on site, not working ----------
+/* Nexy sends each job's stand downs as plain dates. The words and the spans
+   are worked out in stand-down.js; these only hand it today, the board's way
+   (the device's own day, which in the yard and the office is Melbourne's). */
+var PAUSE_SVG = '<svg class="sd-ico" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true" focusable="false"><rect x="2.5" y="2" width="2.5" height="8" rx=".6" fill="currentColor"/><rect x="7" y="2" width="2.5" height="8" rx=".6" fill="currentColor"/></svg>';
+function standDownNow(b) { var S = window.NexusStandDown; return !!(S && S.on(b, ymdStr(new Date()))); }
+function standDownLabel(b) { var S = window.NexusStandDown; return S ? S.label(b, ymdStr(new Date())) : ""; }
+function standDownLines(b) { var S = window.NexusStandDown; return S ? S.linesFrom(b, ymdStr(new Date())) : []; }
+function standDownSpans(b, from, to) { var S = window.NexusStandDown; return (S && from && to) ? S.spansIn(b, ymdStr(from), ymdStr(to)) : []; }
+
 // ---------- booking helpers ----------
 function bStart(b) { return parseDate(b.startDate); }
 function bEnd(b) {
@@ -1549,6 +1559,10 @@ function timelineRow(b, gridStart, numDays, todayCol) {
   var row = el("div", "tl-row " + tm.cls + " " + sm.cls + (b.prospective ? " is-prospective" : ""));
   row.setAttribute("data-deal-id", b.pipedriveDealId);
 
+  /* A stood down set is still on site: the row says so, and until when. */
+  var sdLabel = standDownLabel(b), sdLines = standDownLines(b);
+  if (standDownNow(b)) row.classList.add("is-stood-down");
+
   var head = el("div", "tl-rowhead");
   var machine = allocatedLine(b);
   var job = b.isGroup ? '<span class="tl-job tl-job-grp">' + b.memberCount + ' jobs</span>' : (b.jobNumber ? '<span class="tl-job">' + escapeHtml(b.jobNumber) + '</span>' : '');
@@ -1563,10 +1577,12 @@ function timelineRow(b, gridStart, numDays, todayCol) {
                       (machine ? ' · ' + escapeHtml(allocatedShort(b)) : '') + '</span>'
         : (machine ? '<span class="tl-unit">' + escapeHtml(allocatedShort(b)) + '</span>' : '')) +
       (unitsBackText(win.lanes) ? '<span class="tl-unit tl-unit-back">' + escapeHtml(unitsBackText(win.lanes)) + '</span>' : '') +
+      (sdLabel ? '<span class="tl-unit tl-unit-sd">' + PAUSE_SVG + escapeHtml(sdLabel) + '</span>' : '') +
     '</span>' + job;
   head.title = (b.customer || "Unknown customer") + "\n" + (b.suburb || b.site || "Site TBC") +
     (soldSizeText(b) ? " · " + soldSizeText(b) : "") + (machine ? "\n" + machine : "\nNo unit allocated yet") +
-    (rowSum(b) ? "\n" + rowSum(b).text : "");
+    (rowSum(b) ? "\n" + rowSum(b).text : "") +
+    (sdLines.length ? "\n" + sdLines.join("\n") : "");
   head.addEventListener("click", function () {
     if (b.isGroup) { openGroupModal(b); return; }
     if (opensInCrm(b)) { window.open(dealUrl(b), "_blank", "noopener"); return; }
@@ -1599,7 +1615,17 @@ function timelineRow(b, gridStart, numDays, todayCol) {
     cell.setAttribute("data-date", ymdStr(date));
     track.appendChild(cell);
   }
-  var bar = buildTimelineBar(b, sm, tm, { startCol: startCol, endCol: endCol, contLeft: contLeft, contRight: contRight, when: when, noteOut: noteOut, tight: spanQ < TL_Q });
+  /* The stood down days of the bar, as shares of its width: whole days, cut
+     to the half-day columns the bar itself covers (a job that goes out at
+     noon starts its bar at noon). */
+  var sdParts = [];
+  standDownSpans(b, segStart, segEnd).forEach(function (sp) {
+    var a = Math.max(q0, (startCol + sp.col) * TL_Q);
+    var z = Math.min(q1, (startCol + sp.col + sp.days) * TL_Q - 1);
+    if (z < a) return;
+    sdParts.push({ from: (a - q0) / spanQ, span: (z - a + 1) / spanQ, cutLeft: sp.cutLeft, cutRight: sp.cutRight });
+  });
+  var bar = buildTimelineBar(b, sm, tm, { startCol: startCol, endCol: endCol, contLeft: contLeft, contRight: contRight, when: when, noteOut: noteOut, tight: spanQ < TL_Q, standDown: sdParts });
   bar.style.gridColumn = (q0 + 1) + " / " + (q1 + 2);
   track.appendChild(bar);
   if (noteOut && when) {
@@ -1706,9 +1732,21 @@ function buildTimelineBar(b, sm, tm, seg) {
   bar.setAttribute("data-deal-id", b.pipedriveDealId);
   bar.setAttribute("aria-label",
     (b.customer || "Unknown customer") + ", " + (b.suburb || b.site || "") + ", " +
-    (seg.when ? seg.when.replace(/\s*\u2192\s*/g, " to ").replace(/\s*\u00b7\s*/g, ", ") : fmtShort(bStart(b)) + " to " + fmtShort(bEnd(b))) + ", " + tm.label + ", " + sm.label);
+    (seg.when ? seg.when.replace(/\s*\u2192\s*/g, " to ").replace(/\s*\u00b7\s*/g, ", ") : fmtShort(bStart(b)) + " to " + fmtShort(bEnd(b))) + ", " + tm.label + ", " + sm.label +
+    (standDownLines(b).length ? ", " + standDownLines(b).join(", ") : ""));
   // The colour now means readiness, so say which readiness on hover, and when it is on.
   bar.title = (b.customer || "") + " \u00b7 " + tm.label + " \u00b7 " + sm.label + (seg.when ? "\n" + seg.when : "");
+  if (standDownLines(b).length) bar.title += "\n" + standDownLines(b).join("\n");
+  /* The stood down days, hatched INSIDE the bar and under its words, so the
+     customer and the dates stay sharp. Decoration only: the row label, the
+     hover and the screen reader text carry the words. */
+  (seg.standDown || []).forEach(function (part) {
+    var mark = el("span", "tl-bar-sd" + (part.cutLeft ? " cut-left" : "") + (part.cutRight ? " cut-right" : ""));
+    mark.style.setProperty("--sd-from", part.from.toFixed(5));
+    mark.style.setProperty("--sd-span", part.span.toFixed(5));
+    mark.setAttribute("aria-hidden", "true");
+    bar.appendChild(mark);
+  });
 
   var open = function () { if (b.isGroup) { openGroupModal(b); return; } if (opensInCrm(b)) { window.open(dealUrl(b), "_blank", "noopener"); return; } openModal(b); };
   bar.addEventListener("click", function (e) {
@@ -2085,6 +2123,13 @@ function renderDay(root, bookings) {
     var card = bookingCard(b, false);
     var moves = unitMovesOn(b, day);
     if (moves) card.appendChild(moves);
+    /* On the day being looked at, not today: a stood down set is on site and not working. */
+    var sdDay = window.NexusStandDown ? window.NexusStandDown.on(b, ymdStr(day)) : null;
+    if (sdDay) {
+      var sdNote = el("div", "bc-stand-down");
+      sdNote.innerHTML = PAUSE_SVG + escapeHtml(window.NexusStandDown.line(sdDay));
+      card.appendChild(sdNote);
+    }
     wrap.appendChild(card);
   });
   root.appendChild(wrap);
@@ -2135,10 +2180,12 @@ function renderList(root, bookings) {
     var d = durationDays(b);
     var durTxt = d ? (d + (d === 1 ? " day" : " days")) : "TBC";
     var when = bStart(b) ? (fmtWhen(bStart(b)) + (bEnd(b) && bEnd(b).getTime() !== bStart(b).getTime() ? " &ndash; " + fmtWhen(bEnd(b)) : "")) : "TBC";
+    var sdTxt = standDownLabel(b);
     var tr = el("tr", "data-row");
     tr.setAttribute("data-id", b.id);
     tr.innerHTML =
-      '<td><span class="pill ' + sm.cls + '">' + sm.label + '</span></td>' +
+      '<td><span class="pill ' + sm.cls + '">' + sm.label + '</span>' +
+        (sdTxt ? '<span class="list-sd" title="' + escapeHtml(standDownLines(b).join("\n")) + '">' + PAUSE_SVG + escapeHtml(sdTxt) + '</span>' : '') + '</td>' +
       '<td class="cell-strong">' + escapeHtml(b.customer || "Unknown customer") + '</td>' +
       '<td><span class="chip ' + tm.cls + '">' + tm.label + '</span></td>' +
       '<td>' + dash(b.site) + '</td>' +
@@ -2694,6 +2741,11 @@ function jsSiteWarnings(b) {
 }
 function jsActiveAlerts(b) {
   var out = [];
+  /* First: whoever opens the sheet of a stood down job must not go and collect it. */
+  if (standDownLabel(b)) {
+    out.push({ cls: "al-standdown", icon: PAUSE_SVG, text: standDownLabel(b),
+               title: standDownLines(b).join("; ") });
+  }
   if (b.refuellingRequired) {
     out.push({ cls: "al-fuel", icon: "&#9981;", text: "Refuelling required",
                title: "Ongoing refuelling scheduled for this hire" });
@@ -3218,7 +3270,8 @@ function jsLifecycle(b) {
   };
   var dayNum = Math.round((today - s0) / 86400000) + 1;
   var offSub = toEnd === 0 ? "Off-hire today" : (toEnd === 1 ? "Off-hire tomorrow" : "Off-hire in " + toEnd + " days");
-  return { label: "On hire · day " + dayNum + " of " + total, sub: offSub, tone: toEnd <= 2 ? "soon" : "active", ico: "power" };
+  /* Still on hire while stood down, and still on site: say both, so nobody reads "on hire" as "running". */
+  return { label: (standDownNow(b) ? "On hire, stood down" : "On hire") + " · day " + dayNum + " of " + total, sub: offSub, tone: toEnd <= 2 ? "soon" : "active", ico: "power" };
 }
 
 var JS_HERO_SVG = {
