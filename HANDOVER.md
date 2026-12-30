@@ -88,7 +88,7 @@ Tests: `npm test -- removed-lines service-warning`, and in a browser `node test/
 
 Justin, 30 Dec 2026, after stand down went live in Nexy: "Do you want me to build the hire board and client portal display next?" "yes".
 
-- Nexy records a stand down on the deal page (the "Stand down" card) and sends it in the bookings feed as dates only: `standDowns: [{ start, end, restart }]`. `start` to `end` are the stood down days, both inclusive; `restart` is the day hire recommences. The rate, the reason and the invoice stay in Nexy, because this board and its feed are open without a sign-in.
+- Nexy records a stand down on the deal page (the "Stand down" card) and sends it in the bookings feed as dates only: `standDowns: [{ start, end, restart }]`. `start` to `end` are the stood down days, both inclusive; `restart` is the day hire recommences. The rate, the reason and the invoice stay in Nexy, because this board passes its bookings on without a sign-in (`/api/bookings`).
 - `stand-down.js` (browser and Node, pure): the words and the day spans. "Stood down until Mon 11 Jan" while it is stood down (the date is the day hire restarts), "Stand down from Thu 24 Dec" while one is still to come, nothing otherwise. A window that is not real dates is dropped, never drawn.
 - Where it shows: the row label and a hatch over the stood down days of the bar (Calendar, 3 Week, Week), under the status in List, on the day's card in Day, and on the jobsheet as a chip plus "On hire, stood down" in the timing strip. The hatch sits inside the bar and under its words, and a click on it still opens the job.
 - A stood down set is NOT free. It stays allocated to its job and never shows as available. Nothing here touches allocation, availability, the Off Hire page or any write.

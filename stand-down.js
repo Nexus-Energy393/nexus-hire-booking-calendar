@@ -8,9 +8,10 @@
  *     standDowns: [{ start: "2026-12-24", end: "2027-01-10", restart: "2027-01-11" }]
  *
  * start to end are the stood down days, both inclusive; restart is the day hire
- * recommences. The rate, the reason and the invoice stay in Nexy: this board is
- * open without a sign-in, and the yard only needs to know the set is still on
- * site, is not to be collected, and when it goes back on hire.
+ * recommences. The rate, the reason and the invoice stay in Nexy: this board
+ * passes its bookings on without a sign-in (/api/bookings), and the yard only
+ * needs to know the set is still on site, is not to be collected, and when it
+ * goes back on hire.
  *
  * A stood down set is NOT free. It stays allocated to its job and never shows
  * as available, so nothing here touches availability or allocation.
